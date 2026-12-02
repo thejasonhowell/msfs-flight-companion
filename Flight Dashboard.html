@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flight Companion</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+:root{color-scheme:dark;font:16px "Segoe UI",system-ui;background:#0a141e;color:#e5edf3}
+*{box-sizing:border-box}body{max-width:1100px;margin:auto;padding:clamp(14px,4vw,38px)}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem;margin-bottom:1.1rem}
+h1,h2,p{margin:0}h1{font-size:clamp(1.55rem,5vw,2.4rem)}h2{font-size:1rem;color:#80e4cd}
+#status{color:#80e4cd}.card{background:#142735;border:1px solid #294455;border-radius:12px;padding:1rem}
+.track-head{display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:.55rem}
+button{font:inherit;color:inherit;background:#203c4d;border:1px solid #527080;border-radius:6px;padding:.35rem .65rem}
+button:disabled{opacity:.5}canvas{width:100%;height:clamp(165px,33vh,295px);display:block;background:#0c1b28;border-radius:7px}
+small,dt{color:#aec3d1}.systems{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:.7rem;margin-top:.7rem}
+dl{margin:.55rem 0 0}dl div{display:flex;justify-content:space-between;gap:.7rem;padding:.35rem 0;border-bottom:1px solid #274251}
+dd{margin:0;font-variant-numeric:tabular-nums;text-align:right}
+#map{height:clamp(260px,47vh,480px);color:#aec3d1;background:#0c1b28;border-radius:7px}
+.map-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem} .map-actions label{font-size:.9rem}
+.aircraft span{display:grid;place-items:center;width:28px;height:28px;color:#063b34;background:#8cf4d0;border:2px solid #07483e;border-radius:50%;box-shadow:0 1px 5px #0008;font-size:16px}
+.gauges{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.7rem;margin-top:.7rem}
+.gauge{text-align:center}.gauge strong,.gauge small{display:block}.gauge strong{font-size:1.12rem;font-variant-numeric:tabular-nums;margin:.25rem 0}
+.dial{position:relative;width:66px;height:66px;margin:.6rem auto;background:conic-gradient(from 225deg,#80e4cd 0deg 270deg,#203747 270deg);border-radius:50%}
+.dial.compass{background:repeating-conic-gradient(#80e4cd 0deg 3deg,#294455 3deg 30deg)}
+.dial:before{content:'';position:absolute;inset:5px;background:#102331;border-radius:50%}
+.needle{position:absolute;left:calc(50% - 1px);top:9px;width:2px;height:25px;background:#f1f6ff;transform-origin:50% 24px;border-radius:4px}
+.dial.empty .needle{visibility:hidden}
+@media(max-width:600px){.gauges{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.traffic-icon span{display:grid;place-items:center;width:24px;height:24px;border:2px solid #643700;border-radius:50%;background:#ffcf7d;color:#542a00;font-size:13px}
+.traffic-status{display:block;margin-top:.5rem}
+#map{background:#101b22}
+#map[data-theme="radar"] .leaflet-tile-pane{filter:grayscale(1) invert(1) brightness(.72) contrast(1.12)}
+#map[data-theme="contrast"] .leaflet-tile-pane{filter:grayscale(1) contrast(1.35)}
+#map[data-theme="street"],#map[data-theme="contrast"]{background:#c9d4d2}
+#map[data-theme="street"] .aircraft,#map[data-theme="street"] .traffic-icon,
+#map[data-theme="contrast"] .aircraft,#map[data-theme="contrast"] .traffic-icon{filter:drop-shadow(0 0 2px #072132) drop-shadow(0 0 1px #072132)}
+#map .leaflet-control-attribution,#map .leaflet-bar a{background:#162731;color:#e4f1f7}
+#map .leaflet-control-attribution a{color:#93d4f1}
+.aircraft span,.traffic-icon span{display:block;width:22px;height:22px;border:0;border-radius:0;box-shadow:none;
+clip-path:polygon(46% 3%,54% 3%,58% 39%,92% 65%,92% 75%,58% 62%,58% 80%,71% 91%,71% 98%,50% 92%,29% 98%,29% 91%,42% 80%,42% 62%,8% 75%,8% 65%,42% 39%);background:#f7c46d}
+.aircraft span{background:#75eed5}.traffic-icon.selected span{background:#92caff}
+.legend{display:flex;flex-wrap:wrap;gap:.6rem 1rem;margin-top:.55rem}
+.legend span{color:#aec3d1;font-size:.8rem}.legend b{color:#f7c46d}.legend span:first-child b{color:#75eed5}
+.traffic-board{margin-top:.7rem}.traffic-board h2{margin-bottom:.65rem}
+.traffic-layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:.75rem}
+.traffic-scroll{overflow:auto;max-height:265px}
+.traffic-board table{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse;white-space:nowrap;font-size:.87rem}
+.traffic-board th,.traffic-board td{padding:.35rem .4rem;text-align:right;border-bottom:1px solid #294455}
+.traffic-board th:first-child,.traffic-board td:first-child{text-align:left}
+.traffic-board th{position:sticky;top:0;background:#142735;color:#aec3d1;z-index:1}
+.traffic-board td button{font-size:.82rem;padding:.15rem .35rem}
+.traffic-board tr[aria-selected="true"]{background:#274359}
+#traffic-detail{font-variant-numeric:tabular-nums}
+#traffic-detail h3{margin:0;font-size:1rem;color:#92caff}
+@media(max-width:710px){.traffic-layout{grid-template-columns:1fr}}
+.aircraft.transmitting{outline:2px solid #78edff;border-radius:50%;box-shadow:0 0 9px #78edff}
+    .traffic-board td.type{max-width:12rem;overflow:hidden;text-overflow:ellipsis;text-align:left}
+    #tx-status{color:#78edff;font-weight:700}
+.controls{display:flex;align-items:end;flex-wrap:wrap;gap:.55rem .8rem;margin:0 0 .6rem}
+.controls label{display:grid;gap:.2rem;font-size:.85rem;color:#aec3d1}
+input[type="search"],select{font:inherit;background:#102331;color:#e5edf3;border:1px solid #527080;border-radius:6px;padding:.35rem .5rem}
+input[type="search"]{width:min(100%,19rem)}
+#search-count{align-self:center;color:#aec3d1}
+#traffic-empty{color:#aec3d1;padding:.55rem 0}
+#center-traffic{margin-top:.55rem}
+</style>
+<header><h1>Flight Companion</h1><p id="status" role="status">Connecting…</p></header>
+<section class="card" aria-label="Moving map">
+  <div class="track-head"><h2>Traffic radar</h2><div class="map-actions"><label>Map theme
+    <select id="map-theme"><option value="radar">Dark radar</option><option value="street">Street</option><option value="contrast">High contrast</option></select>
+  </label><label><input id="follow" type="checkbox" checked> Follow aircraft</label><label><input id="traffic-toggle" type="checkbox" checked> Traffic</label><button id="copy" disabled>Copy GPS</button></div></div>
+  <div id="map" data-theme="radar" aria-label="Aircraft location on OpenStreetMap"></div>
+  <div class="legend"><span><b>◆</b> Your aircraft</span><span><b>◆</b> Simulator traffic</span><span id="tx-status" hidden>Own radio transmitting</span></div>
+  <small id="traffic-status" class="traffic-status">Waiting for traffic data</small>
+</section>
+<section class="card traffic-board" aria-label="Nearby aircraft telemetry">
+  <h2>Nearby aircraft</h2>
+  <div class="controls">
+    <label>Search nearby aircraft<input id="traffic-search" type="search" placeholder="Callsign or aircraft type" autocomplete="off"></label>
+    <label>Sort by<select id="traffic-sort"><option value="range">Nearest</option><option value="label">Callsign</option><option value="altitude">Highest altitude</option><option value="speed">Fastest</option></select></label>
+    <small id="search-count" aria-live="polite"></small>
+  </div>
+  <div class="traffic-layout">
+    <div class="traffic-scroll">
+      <table><thead><tr><th scope="col">Aircraft</th><th scope="col">Type</th><th scope="col">Range</th><th scope="col">Alt MSL</th><th scope="col">Groundspeed</th></tr></thead>
+      <tbody id="traffic-rows"></tbody></table>
+      <p id="traffic-empty" hidden></p>
+    </div>
+    <div id="traffic-detail">Select an aircraft on the map or in the list.</div>
+  </div>
+</section>
+<div class="gauges" id="gauges" aria-label="Flight gauges"></div>
+<main class="systems" id="systems"></main>
+<script>
+const status = document.querySelector('#status');
+const systems = document.querySelector('#systems');
+const copy = document.querySelector('#copy');
+let heading = 0;
+const labels = [];
+let fields = [], track = [], position = null, traffic = [];
+const trafficToggle = document.querySelector('#traffic-toggle');
+const trafficStatus = document.querySelector('#traffic-status');
+const units = {degrees:'°',feet:' ft',knots:' kt','feet per minute':' ft/min',gallons:' gal',volts:' V',rpm:' rpm',percent:'%',MHz:' MHz'};
+function build(nextFields) {
+  fields = nextFields;
+  const groups = new Map();
+  fields.forEach(([group, name], i) => {
+    if (!groups.has(group)) {
+      const section = document.createElement('section');
+      section.className = 'card';
+      const title = document.createElement('h2');
+      title.textContent = group;
+      const list = document.createElement('dl');
+      section.append(title, list);
+      systems.append(section);
+      groups.set(group, list);
+    }
+    const row = document.createElement('div'), key = document.createElement('dt'), value = document.createElement('dd');
+    key.textContent = name;
+    row.append(key, value);
+    groups.get(group).append(row);
+    labels[i] = value;
+  });
+}
+function render(values) {
+  fields.forEach(([, , , unit, format], i) => {
+    const v = values[i];
+    labels[i].textContent = v == null ? '—' : unit === 'bool' ? (v ? 'Yes' : 'No') :
+      format === 'squawk' ? Math.round(v).toString(16).padStart(4, '0') :
+      unit === 'MHz' && v <= 0 ? '—' :
+      format === 'pct' ? Math.round(v * 100) + '%' : v.toLocaleString(undefined, {
+        minimumFractionDigits: Number(format.match(/\.(\d+)/)?.[1] ?? 0),
+        maximumFractionDigits: Number(format.match(/\.(\d+)/)?.[1] ?? 0),
+        signDisplay: format.startsWith('+') ? 'always' : 'auto',
+        useGrouping: format.includes(',')
+      }) + (units[unit] || '');
+  });
+  position = values[0] != null && values[1] != null ? [values[0], values[1]] : null;
+  copy.disabled = !position;
+  heading = values[5] ?? 0;
+  ownAltitude = values[2] ?? null;
+  const transmitter = fields.findIndex(field => field[2] === 'PILOT TRANSMITTING');
+  ownTransmitting = transmitter >= 0 && Boolean(values[transmitter]);
+  txStatus.hidden = !ownTransmitting;
+  updateGauges(values);
+}
+let map, marker, trail, selectedTrail, trafficLayer, mapReady = false;
+let selectedId = null;
+let ownAltitude = null, ownTransmitting = false;
+const txStatus = document.querySelector('#tx-status');
+const histories = new Map();
+const rows = new Map();
+const trafficRows = document.querySelector('#traffic-rows');
+const search = document.querySelector('#traffic-search');
+const sort = document.querySelector('#traffic-sort');
+const searchCount = document.querySelector('#search-count');
+const emptyTraffic = document.querySelector('#traffic-empty');
+const theme = document.querySelector('#map-theme');
+const mapElement = document.querySelector('#map');
+const centerTraffic = document.createElement('button');
+centerTraffic.id = 'center-traffic';
+centerTraffic.textContent = 'Center on aircraft';
+function setTheme(choice) {
+  if (![...theme.options].some(option => option.value === choice)) return;
+  theme.value = choice;
+  mapElement.dataset.theme = choice;
+  try { localStorage.setItem('msfs-map-theme', choice); } catch {}
+}
+try { setTheme(localStorage.getItem('msfs-map-theme') || 'radar'); } catch {}
+theme.addEventListener('change', () => setTheme(theme.value));
+search.addEventListener('input', draw);
+sort.addEventListener('change', draw);
+centerTraffic.addEventListener('click', () => {
+  const contact = traffic.find(aircraft => aircraft.id === selectedId);
+  if (!map || !contact) return;
+  follow.checked = false;
+  map.panTo([contact.lat, wrapNear(contact.lon, map.getCenter().lng)]);
+  mapElement.scrollIntoView({block:'nearest'});
+});
+const detail = document.querySelector('#traffic-detail');
+const detailTitle = document.createElement('h3');
+const detailList = document.createElement('dl');
+const detailValues = new Map();
+for (const label of ['Aircraft type','Latitude','Longitude','Altitude MSL','Relative altitude','Groundspeed','True heading','Range','Bearing','Vertical rate']) {
+  const row = document.createElement('div'), key = document.createElement('dt'), value = document.createElement('dd');
+  key.textContent = label; row.append(key, value); detailList.append(row); detailValues.set(label, value);
+}
+
+function formatNumber(value, digits=0) {
+  return value.toLocaleString(undefined, {minimumFractionDigits:digits, maximumFractionDigits:digits});
+}
+function separation(aircraft) {
+  const rad = Math.PI / 180;
+  const a = position[0] * rad, b = aircraft.lat * rad;
+  const d = (aircraft.lon-position[1]) * rad;
+  const chord = Math.sin((b-a)/2)**2 + Math.cos(a)*Math.cos(b)*Math.sin(d/2)**2;
+  const range = 3440.065 * 2 * Math.asin(Math.sqrt(Math.min(1, Math.max(0, chord))));
+  const bearing = (Math.atan2(Math.sin(d)*Math.cos(b), Math.cos(a)*Math.sin(b)-Math.sin(a)*Math.cos(b)*Math.cos(d))/rad + 360)%360;
+  return {range, bearing};
+}
+function selectAircraft(id) {
+  selectedId = id;
+  draw();
+}
+function renderTraffic(reference) {
+  const contacts = trafficToggle.checked && position ? traffic.map(aircraft => ({
+    ...aircraft, ...separation(aircraft)
+  })) : [];
+  const tokens = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const matches = contacts.filter(a => {
+    const name = [a.label, a.type].filter(Boolean).join(' ').toLowerCase();
+    return tokens.every(token => name.includes(token));
+  });
+  const compare = {
+    range:(a,b) => a.range-b.range,
+    label:(a,b) => a.label.localeCompare(b.label),
+    altitude:(a,b) => b.altitude-a.altitude,
+    speed:(a,b) => b.speed-a.speed
+  };
+  matches.sort((a,b) => compare[sort.value](a,b) || a.range-b.range || a.id-b.id);
+  const ids = new Set(contacts.map(a => a.id));
+  const matchingIds = new Set(matches.map(a => a.id));
+  const count = matches.length + ' of ' + contacts.length + ' aircraft';
+  if (searchCount.textContent !== count) searchCount.textContent = count;
+  emptyTraffic.hidden = matches.length > 0;
+  emptyTraffic.textContent = contacts.length ? 'No aircraft match your search.' : 'No nearby aircraft reported.';
+  const now = Date.now() / 1000;
+  for (const aircraft of contacts) {
+    const samples = histories.get(aircraft.id) || [];
+    const prev = samples.at(-1);
+    if (!prev || aircraft.lat !== prev.lat || aircraft.lon !== prev.lon || aircraft.altitude !== prev.altitude) {
+      samples.push({...aircraft, time:now});
+    }
+    while (samples.length > 60 || (samples.length > 1 && now - samples[0].time > 180)) samples.shift();
+    histories.set(aircraft.id, samples);
+    if (!matchingIds.has(aircraft.id)) continue;
+    let row = rows.get(aircraft.id);
+    if (!row) {
+      row = document.createElement('tr');
+      const cell = row.insertCell();
+      const button = document.createElement('button');
+      button.addEventListener('click', () => selectAircraft(aircraft.id));
+      cell.append(button); row.insertCell().className = 'type'; row.insertCell(); row.insertCell(); row.insertCell();
+      rows.set(aircraft.id, row);
+    }
+    row.setAttribute('aria-selected', aircraft.id === selectedId);
+    row.cells[0].firstElementChild.textContent = aircraft.label;
+    row.cells[1].textContent = aircraft.type || '—';
+    row.cells[1].title = aircraft.type || '';
+    row.cells[2].textContent = formatNumber(aircraft.range,1) + ' NM';
+    row.cells[3].textContent = formatNumber(aircraft.altitude) + ' ft';
+    row.cells[4].textContent = formatNumber(aircraft.speed) + ' kt';
+  }
+  let cursor = trafficRows.firstElementChild;
+  for (const a of matches) {
+    const row = rows.get(a.id);
+    if (row !== cursor) trafficRows.insertBefore(row, cursor);
+    cursor = row.nextElementSibling;
+  }
+  for (const [id, row] of rows) if (!matchingIds.has(id)) { row.remove(); rows.delete(id); }
+  for (const id of histories.keys()) if (!ids.has(id)) histories.delete(id);
+  const chosen = contacts.find(a => a.id === selectedId);
+  if (!chosen) {
+    detail.textContent = selectedId != null && trafficToggle.checked ? 'Selected aircraft is out of range.' :
+      contacts.length ? 'Select an aircraft on the map or in the list.' : 'No nearby aircraft to display.';
+    if (selectedTrail) selectedTrail.setLatLngs([]);
+    return;
+  }
+  const samples = histories.get(chosen.id);
+  const latest = samples.at(-1);
+  const earlier = samples.findLast(sample => latest.time-sample.time >= 8 && latest.time-sample.time <= 20);
+  const rate = earlier ? Math.round((latest.altitude-earlier.altitude)*60/(latest.time-earlier.time)/100)*100 : null;
+  const relative = ownAltitude == null ? null : Math.round(chosen.altitude-ownAltitude);
+  const values = [
+    chosen.type || '—', formatNumber(chosen.lat,6)+'°', formatNumber(chosen.lon,6)+'°', formatNumber(chosen.altitude)+' ft',
+    relative == null ? '—' : (relative > 0 ? '+' : '') + formatNumber(relative)+' ft',
+    formatNumber(chosen.speed)+' kt', Math.round(chosen.heading)%360+'°',
+    formatNumber(chosen.range,1)+' NM', Math.round(chosen.bearing)%360+'° true',
+    rate == null ? '—' : (rate > 0 ? '+' : '')+formatNumber(rate)+' ft/min (estimated)'
+  ];
+  detailTitle.textContent = chosen.label;
+  let index = 0;
+  for (const value of detailValues.values()) value.textContent = values[index++];
+  centerTraffic.disabled = !map;
+  if (!detail.contains(detailTitle)) detail.replaceChildren(detailTitle, detailList, centerTraffic);
+  if (selectedTrail) selectedTrail.setLatLngs(samples.map(a => [a.lat, wrapNear(a.lon, reference)]));
+}
+function wrapNear(longitude, reference) {
+  return reference + ((longitude-reference+540)%360+360)%360-180;
+}
+const targets = new Map();
+function drawTraffic(reference) {
+  const show = trafficToggle.checked && position;
+  trafficStatus.textContent = !trafficToggle.checked ? 'Traffic hidden' :
+    !position ? 'Waiting for traffic data' :
+    traffic.length ? traffic.length + ' nearby aircraft · within 20 NM' :
+    'No aircraft reported within 20 NM';
+  const current = new Set();
+  if (show) for (const aircraft of traffic) {
+    current.add(aircraft.id);
+    let target = targets.get(aircraft.id);
+    if (!target) {
+      const icon = L.divIcon({className:'traffic-icon', html:'<span aria-hidden="true">▲</span>', iconSize:[24,24], iconAnchor:[12,12]});
+      target = L.marker([aircraft.lat, aircraft.lon], {icon, title:'Traffic aircraft', alt:'Traffic aircraft'});
+      target.addTo(trafficLayer);
+      target.on('click', () => selectAircraft(aircraft.id));
+      targets.set(aircraft.id, target);
+    }
+    const lon = reference + ((aircraft.lon - reference + 540) % 360 + 360) % 360 - 180;
+    target.setLatLng([aircraft.lat, lon]);
+    target.getElement().classList.toggle('selected', aircraft.id === selectedId);
+    target.getElement().firstElementChild.style.transform = 'rotate(' + aircraft.heading + 'deg)';
+    const text = document.createElement('span');
+    text.textContent = [aircraft.label, aircraft.type].filter(Boolean).join(' · ') + ' · ' + Math.round(aircraft.altitude).toLocaleString() + ' ft MSL · ' + Math.round(aircraft.speed) + ' kt';
+    if (target.getTooltip()) target.setTooltipContent(text);
+    else target.bindTooltip(text);
+  }
+  for (const [id, target] of targets) {
+    if (!current.has(id)) {
+      trafficLayer.removeLayer(target);
+      targets.delete(id);
+    }
+  }
+}
+trafficToggle.addEventListener('change', draw);
+const follow = document.querySelector('#follow');
+const gaugeSpecs = [
+  [6, 'Indicated airspeed', 'kt', 0, 400],
+  [2, 'Altitude MSL', 'ft', 0, 60000],
+  [5, 'True heading', '°', 0, 360],
+  [7, 'Vertical speed', 'ft/min', -6000, 6000]
+];
+const gauges = gaugeSpecs.map(([index, title, unit, min, max]) => {
+  const card = document.createElement('section');
+  card.className = 'card gauge';
+  const heading = document.createElement('h2');
+  heading.textContent = title;
+  const dial = document.createElement('div');
+  dial.className = 'dial';
+  dial.setAttribute('aria-hidden', 'true');
+  const needle = document.createElement('span');
+  needle.className = 'needle';
+  dial.append(needle);
+  const value = document.createElement('strong');
+  value.textContent = '—';
+  const scale = document.createElement('small');
+  scale.textContent = index === 5 ? 'Compass · true north' : min.toLocaleString() + ' to ' + max.toLocaleString() + ' ' + unit;
+  card.append(heading, dial, value, scale);
+  document.querySelector('#gauges').append(card);
+  return {index, unit, min, max, value, dial, needle};
+});
+function updateGauges(values) {
+  for (const {index, unit, min, max, value, dial, needle} of gauges) {
+    const raw = values[index];
+    const reading = index === 5 && raw != null ? (Math.round(raw) + 360) % 360 : raw;
+    dial.classList.toggle('empty', reading == null);
+    dial.classList.toggle('compass', index === 5);
+    if (reading == null) {
+      value.textContent = '—';
+      continue;
+    }
+    const fraction = Math.max(0, Math.min(1, (reading - min) / (max - min)));
+    needle.style.transform = 'rotate(' + (index === 5 ? reading : -135 + 270 * fraction) + 'deg)';
+    value.textContent = reading.toLocaleString(undefined, {maximumFractionDigits:0, signDisplay:index === 7 ? 'exceptZero' : 'auto'}) + ' ' + unit;
+  }
+}
+function draw() {
+  if (!window.L) {
+    document.querySelector('#map').textContent = 'Map library unavailable. Telemetry is still updating.';
+    renderTraffic(position?.[1] ?? 0);
+    return;
+  }
+  if (!map) {
+    map = L.map('map', {worldCopyJump:true}).setView([39, -96], 4);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom:19, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+    }).addTo(map);
+    trafficLayer = L.layerGroup().addTo(map);
+    selectedTrail = L.polyline([], {color:'#92caff', weight:3, dashArray:'5 5', interactive:false}).addTo(map);
+    trail = L.polyline([], {color:'#00746d', weight:3}).addTo(map);
+    const icon = L.divIcon({className:'aircraft',html:'<span aria-hidden="true">▲</span>',iconSize:[28,28],iconAnchor:[14,14]});
+    marker = L.marker([0,0], {icon, title:'Aircraft position', alt:'Aircraft position'});
+    map.on('dragstart', () => { follow.checked = false; });
+    follow.addEventListener('change', () => {
+      if (follow.checked && position) map.panTo(position, {animate:false});
+    });
+  }
+  if (!position) {
+    drawTraffic(0);
+    renderTraffic(0);
+    marker.remove();
+    trail.setLatLngs([]);
+    mapReady = false;
+    return;
+  }
+  const center = map.getCenter().lng;
+  const point = [position[0], wrapNear(position[1], center)];
+  trail.setLatLngs(track.map(([lat, lon]) => [lat, wrapNear(lon, point[1])]));
+  marker.setLatLng(point);
+  if (!map.hasLayer(marker)) marker.addTo(map);
+  marker.getElement().classList.toggle('transmitting', ownTransmitting);
+  marker.getElement().firstElementChild.style.transform = 'rotate(' + heading + 'deg)';
+  if (!mapReady && follow.checked) map.setView(point, 10);
+  else if (follow.checked && !map.getCenter().equals(L.latLng(point), .00001)) map.panTo(point, {animate:false});
+  drawTraffic(point[1]);
+  renderTraffic(point[1]);
+  mapReady = true;
+}
+
+copy.onclick = async () => {
+  if (!position) return;
+  const coordinates = position.map(v => v.toFixed(6)).join(', ');
+  try { await navigator.clipboard.writeText(coordinates); }
+  catch { window.prompt('GPS coordinates', coordinates); }
+};
+async function update() {
+  try {
+    const response = await fetch('./api/telemetry', {cache:'no-store', signal:AbortSignal.timeout(3000)});
+    if (!response.ok) throw Error(response.status);
+    const data = await response.json();
+    if (!data.fields) return;
+    if (!fields.length) build(data.fields);
+    status.textContent = data.status;
+    track = data.track;
+    traffic = data.traffic || [];
+    render(data.values); draw();
+  } catch {
+    status.textContent = 'Dashboard server unavailable';
+    track = []; traffic = []; render({}); draw();
+  } finally { setTimeout(update, 1000); }
+}
+
+draw(); update();
+</script>
+
+
