@@ -76,9 +76,28 @@ NAV_WEATHER = [
     ("Weather", "Ambient visibility", "AMBIENT VISIBILITY", "meters", ".1f"),
     ("Weather", "Precipitation", "AMBIENT PRECIP STATE", "mask", "precip"),
 ]
+PFD_FIELDS = [
+    ("Instruments", "Pitch", "PLANE PITCH DEGREES", "degrees", ".1f"),
+    ("Instruments", "Bank", "PLANE BANK DEGREES", "degrees", ".1f"),
+    ("Instruments", "Indicated altitude", "INDICATED ALTITUDE", "feet", ",.0f"),
+    ("Instruments", "Magnetic heading", "PLANE HEADING DEGREES MAGNETIC", "degrees", ".0f"),
+    ("Instruments", "Altimeter setting", "KOHLSMAN SETTING HG:1", "inHg", ".2f"),
+    ("Instruments", "True airspeed", "AIRSPEED TRUE", "knots", ".0f"),
+    ("Instruments", "Selected altitude", "AUTOPILOT ALTITUDE LOCK VAR:1", "feet", ",.0f"),
+    ("Instruments", "Selected heading", "AUTOPILOT HEADING LOCK DIR:1", "degrees", ".0f"),
+]
+ROUTE_FIELDS = [
+    ("Route", "Previous waypoint valid", "GPS WP PREV VALID", "bool", ""),
+    ("Route", "Previous waypoint latitude", "GPS WP PREV LAT", "degrees", ".6f"),
+    ("Route", "Previous waypoint longitude", "GPS WP PREV LON", "degrees", ".6f"),
+    ("Route", "Waypoint bearing magnetic", "GPS WP BEARING", "degrees", ".0f"),
+    ("Route", "Approach active", "GPS IS APPROACH ACTIVE", "bool", ""),
+    ("Route", "GPS direct-to active", "GPS IS DIRECTTO FLIGHTPLAN", "bool", ""),
+]
 FIRST_REQUEST = 100
 WAYPOINT_REQUEST = 201
 OWN_ID_REQUEST = 202
+PREVIOUS_WAYPOINT_REQUEST = 203
 FACILITY_TYPES = {210: (0, "Airport"), 212: (2, "NDB"), 213: (3, "VOR")}
 TRAFFIC_REQUEST = 200
 TRAFFIC_PACKET = struct.Struct("<5d32s32s128s")
@@ -102,6 +121,7 @@ class SimConnect:
         self.own_registration = ''
         self.navigation_enabled = navigation
         self.waypoint_name = ""
+        self.previous_waypoint_name = ""
         self.facilities = {}
         self.facility_batches = {}
         self.next_facilities = 0
@@ -144,8 +164,10 @@ class SimConnect:
                 self.RequestDataOnSimObject(self.handle, index, index, 0, 4, 0, 0, 0, 0)
 
         if self.navigation_enabled:
-            self.AddToDataDefinition(self.handle, WAYPOINT_REQUEST, b"GPS WP NEXT ID", None, 6, 0, 0xFFFFFFFF)
-            self.RequestDataOnSimObject(self.handle, WAYPOINT_REQUEST, WAYPOINT_REQUEST, 0, 4, 0, 0, 0, 0)
+            for request, name in ((WAYPOINT_REQUEST, b"GPS WP NEXT ID"),
+                                  (PREVIOUS_WAYPOINT_REQUEST, b"GPS WP PREV ID")):
+                self.AddToDataDefinition(self.handle, request, name, None, 6, 0, 0xFFFFFFFF)
+                self.RequestDataOnSimObject(self.handle, request, request, 0, 4, 0, 0, 0, 0)
         if self.traffic_enabled:
             self.AddToDataDefinition(self.handle, OWN_ID_REQUEST, b"ATC ID", None, 6, 0, 0xFFFFFFFF)
             self.RequestDataOnSimObject(self.handle, OWN_ID_REQUEST, OWN_ID_REQUEST, 0, 4, 0, 0, 0, 0)
@@ -273,6 +295,7 @@ class SimConnect:
         self.own_object_id = 0
         self.own_registration = ""
         self.waypoint_name = ""
+        self.previous_waypoint_name = ""
         self.facilities.clear()
         self.facility_batches.clear()
         self.next_facilities = 0
@@ -314,8 +337,12 @@ class SimConnect:
                         continue
             if self.navigation_enabled and len(raw) >= 16:
                 request = struct.unpack_from("<I", raw, 12)[0]
-                if kind == 8 and request == WAYPOINT_REQUEST and len(raw) >= 72:
-                    self.waypoint_name = raw[40:72].split(b"\0", 1)[0].decode("utf-8", errors="replace").strip()
+                if kind == 8 and request in (WAYPOINT_REQUEST, PREVIOUS_WAYPOINT_REQUEST) and len(raw) >= 72:
+                    name = raw[40:72].split(b"\0", 1)[0].decode("utf-8", errors="replace").strip()
+                    if request == WAYPOINT_REQUEST:
+                        self.waypoint_name = name
+                    else:
+                        self.previous_waypoint_name = name
                     continue
                 if request in FACILITY_TYPES and kind != 1:
                     self.read_facilities(raw)

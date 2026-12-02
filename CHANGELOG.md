@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a responsive Flight deck view, active-leg and direct-to waypoint lines, and a nearby airport information panel.\n\n- Added a primary flight display view with attitude, airspeed and altitude tapes, magnetic heading, vertical speed, and autopilot targets.
+
 - Excluded the pilot's own aircraft from nearby traffic using the simulator object ID or registration and position. Used the model title when traffic reports a localization token.\n\n- Reduced map and traffic redraws, paused hidden tabs and idle SimConnect sessions, and added a map redraw pause control.
 
 - Added active GPS waypoint guidance, local simulated weather, and nearby airport, VOR, and NDB layers.

@@ -72,8 +72,58 @@ input[type="search"]{width:min(100%,19rem)}
 .facility-icon.ndb{color:#f6b6ff}
 .waypoint-icon{color:#fca8f5}
 .wind-arrow{display:inline-block;color:#a5e6ff;font-weight:bold;line-height:1;transform-origin:center}
+[hidden]{display:none!important}
+.view-switch{display:flex;gap:.35rem;border-bottom:1px solid #294455;padding-bottom:.6rem;margin-bottom:.9rem}
+.view-switch button{background:none;border-color:transparent;color:#aec3d1}
+.view-switch button[aria-pressed="true"]{background:#203947;border-color:#416d7b;color:#a8f4e2}
+.pfd-card{padding:clamp(.6rem,2vw,1rem);margin-bottom:.7rem}
+.pfd-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;margin-bottom:.65rem}
+.pfd-head h2{font-size:1.3rem;color:#f3f8fb}
+#pfd-canvas{width:100%;height:clamp(220px,49vw,375px);display:block;border:1px solid #365363;border-radius:9px;background:#09121a}
+.pfd-data{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:.4rem .8rem;margin-top:.65rem}
+.pfd-data div{padding:.25rem .4rem;border-left:2px solid #3c6b75}
+.pfd-data small,.pfd-data strong{display:block}.pfd-data strong{font-variant-numeric:tabular-nums;margin-top:.15rem;font-size:1rem}
+body{max-width:1500px}
+.view-switch{flex-wrap:wrap}
+.view-switch button,.map-actions button,.map-actions select,.map-layers label,.airport-tools button,.airport-tools select{min-height:40px}
+.map-actions label,.map-layers label{display:inline-flex;align-items:center;gap:.3rem}
+.map-layers input,.map-actions input{width:1rem;height:1rem;accent-color:#78dfcc}
+.deck-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:.7rem;align-items:start}
+.deck-grid > *{min-width:0}
+.deck-grid .pfd-card{margin-bottom:0}
+.route-origin{color:#a8bac8;font-weight:500}.route-destination{color:#fcb1f0;font-weight:700}
+.airport-tools{display:flex;align-items:end;gap:.5rem;flex-wrap:wrap;margin-top:.45rem}
+.airport-tools label{display:grid;gap:.25rem;color:#a8bfce;font-size:.85rem}
+#airport-summary{display:block;margin-top:.45rem;color:#d6e7f2}
+.route-key{display:inline-flex;gap:.35rem;align-items:center}
+.route-key:before{content:'';width:1rem;border-top:2px solid #f38ade;display:inline-block}
+.route-key.direct:before{border-top-style:dashed}
+@media(min-width:970px){
+  .deck-grid[data-view="deck"]{grid-template-columns:minmax(0,1fr) minmax(0,1.17fr)}
+  .deck-grid[data-view="deck"] #map{height:clamp(280px,35vw,375px)}
+  .deck-grid[data-view="deck"] #pfd-canvas{height:clamp(280px,35vw,375px)}
+}
 </style>
 <header><h1>Flight Companion</h1><p id="status" role="status">Connecting…</p></header>
+<nav class="view-switch" aria-label="Dashboard view">
+  <button id="show-deck" type="button" aria-pressed="false" aria-controls="deck-grid">Flight deck</button>
+  <button id="show-map" type="button" aria-pressed="true" aria-controls="map-view">Moving map</button>
+  <button id="show-pfd" type="button" aria-pressed="false" aria-controls="pfd-view">Flight display</button>
+</nav>
+<div class="deck-grid" id="deck-grid" data-view="map">
+<section id="pfd-view" class="card pfd-card" hidden>
+  <div class="pfd-head"><h2>Primary flight display</h2><small>MSFS telemetry · refreshes every 3 s</small></div>
+  <canvas id="pfd-canvas" aria-label="Attitude indicator, airspeed and altitude tapes, vertical speed and magnetic heading"></canvas>
+  <div class="pfd-data">
+    <div><small>Pitch / bank</small><strong id="pfd-attitude">—</strong></div>
+    <div><small>True airspeed</small><strong id="pfd-tas">—</strong></div>
+    <div><small>Groundspeed</small><strong id="pfd-gs">—</strong></div>
+    <div><small>Baro setting</small><strong id="pfd-baro">—</strong></div>
+    <div><small>AP / selected altitude</small><strong id="pfd-ap">—</strong></div>
+    <div><small>Selected heading</small><strong id="pfd-hdg">—</strong></div>
+  </div>
+</section>
+<div id="map-view">
 <section class="card" aria-label="Moving map">
   <div class="track-head"><h2>Traffic radar</h2><div class="map-actions"><label>Map theme
     <select id="map-theme"><option value="radar">Dark radar</option><option value="street">Street</option><option value="contrast">High contrast</option></select>
@@ -85,14 +135,21 @@ input[type="search"]{width:min(100%,19rem)}
     <span id="facility-status"></span>
   </div>
   <div id="map" data-theme="radar" aria-label="Aircraft location on OpenStreetMap"></div>
-  <div class="legend"><span><b>◆</b> Your aircraft</span><span><b>◆</b> Simulator traffic</span><span id="tx-status" hidden>Own radio transmitting</span></div>
+  <div class="legend"><span><b>◆</b> Your aircraft</span><span><b>◆</b> Simulator traffic</span><span class="route-key" id="leg-legend" hidden>Active leg</span><span class="route-key direct" id="direct-legend" hidden>To waypoint</span><span id="tx-status" hidden>Own radio transmitting</span></div>
   <small id="traffic-status" class="traffic-status">Waiting for traffic data</small>
 </section>
+</div>
+</div>
 <section class="flight-strip" aria-label="Navigation and weather">
-  <div class="card"><h2>GPS guidance</h2><div id="nav-summary">Waiting for GPS data</div><small id="nav-detail"></small></div>
+  <div class="card"><h2>GPS guidance</h2><div id="nav-summary">Waiting for GPS data</div><small id="nav-detail"></small><div class="airport-tools"><button id="fit-route" type="button" disabled>Fit active leg</button></div></div>
   <div class="card"><h2>Weather at aircraft</h2><div><span id="wind-arrow" class="wind-arrow" aria-hidden="true">↑</span> <span id="wind-summary">Waiting for weather data</span></div><small id="weather-summary"></small></div>
+  <div class="card"><h2>Airport information</h2>
+    <div class="airport-tools"><label>Nearby airport<select id="airport-picker" disabled><option value="">Select an airport</option></select></label>
+    <button id="center-airport" type="button" disabled>Center map</button></div>
+    <small id="airport-summary">Waiting for nearby airports</small>
+  </div>
 </section>
-<section class="card traffic-board" aria-label="Nearby aircraft telemetry">
+<section id="traffic-board" class="card traffic-board" aria-label="Nearby aircraft telemetry">
   <h2>Nearby aircraft</h2>
   <div class="controls">
     <label>Search nearby aircraft<input id="traffic-search" type="search" placeholder="Callsign or aircraft type" autocomplete="off"></label>
@@ -116,8 +173,61 @@ const systems = document.querySelector('#systems');
 const copy = document.querySelector('#copy');
 let heading = 0;
 const labels = [];
-let fields = [], track = [], position = null, traffic = [], facilities = [], waypoint = "", readings = {};
-let facilityLayer, navLine, waypointMarker;
+let fields = [], track = [], position = null, traffic = [], facilities = [], waypoint = "", previousWaypoint = "", readings = {};
+let facilityLayer, navLine, courseLine, waypointMarker;
+const airportPicker = document.querySelector('#airport-picker');
+const airportSummary = document.querySelector('#airport-summary');
+const centerAirport = document.querySelector('#center-airport');
+const fitRoute = document.querySelector('#fit-route');
+const legLegend = document.querySelector('#leg-legend');
+const directLegend = document.querySelector('#direct-legend');
+let airports = new Map(), airportKey = "", airportOptionsKey = "", routePoints = [];
+const facilityKey = f => [f.kind,f.id,f.lat,f.lon].join(':');
+airportPicker.addEventListener('change', () => {airportKey=airportPicker.value; updateAirports();});
+centerAirport.addEventListener('click', () => {
+  const airport = airports.get(airportKey);
+  if (!airport) return;
+  if (currentView === 'pfd') setView('map');
+  if (!map) return;
+  follow.checked = false;
+  airportToggle.checked = true;
+  map.setView([airport.lat,wrapNear(airport.lon,map.getCenter().lng)],Math.max(11,map.getZoom()),{animate:false});
+  draw();
+});
+fitRoute.addEventListener('click', () => {
+  if (routePoints.length < 2) return;
+  if (currentView === 'pfd') setView('map');
+  if (!map || routePoints.length < 2) return;
+  follow.checked = false;
+  map.fitBounds(routePoints,{padding:[24,24],maxZoom:12,animate:false});
+  draw();
+});
+function updateAirports() {
+  airports = new Map(facilities.filter(f=>f.kind==='Airport').map(f=>[facilityKey(f),f]));
+  if (!airports.has(airportKey)) airportKey = "";
+  const keys = [...airports.keys()];
+  const optionKey = keys.join('|');
+  if (optionKey !== airportOptionsKey) {
+    airportPicker.replaceChildren(new Option('Select an airport',''),
+      ...keys.map(key=>new Option(airports.get(key).id,key)));
+    airportOptionsKey = optionKey;
+  }
+  airportPicker.value=airportKey;
+  airportPicker.disabled=!airports.size;
+  const airport=airports.get(airportKey);
+  centerAirport.disabled=!airport;
+  if (!airport || !position) {
+    setText(airportSummary,airports.size?'Choose an airport here or select its map symbol.':'Waiting for nearby airports');
+    return;
+  }
+  const {range,bearing}=separation(airport);
+  setText(airportSummary,[
+    formatNumber(range,1)+' NM',
+    String(Math.round(bearing)%360).padStart(3,'0')+'° true',
+    formatNumber(airport.altitude)+' ft elevation',
+    formatNumber(airport.lat,4)+'°, '+formatNumber(airport.lon,4)+'°'
+  ].join(' · '));
+}
 const facilityMarkers = new Map();
 const fieldIndices = new Map();
 const airportToggle = document.querySelector('#airport-layer');
@@ -134,13 +244,19 @@ function precip(v) { return v & 8 ? 'Snow' : v & 4 ? 'Rain' : v & 2 ? 'None' : '
 function updateFlightStrip() {
   const active = read('GPS IS ACTIVE WAY POINT');
   const nav = document.querySelector('#nav-summary');
-  nav.textContent = active == null ? 'Waiting for GPS data' : !active ? 'No active GPS waypoint' : waypoint || 'Active waypoint';
+  const hasPrevious = Boolean(read('GPS WP PREV VALID')) && !read('GPS IS DIRECTTO FLIGHTPLAN');
+  const routeLabel = !active ? '' : hasPrevious && previousWaypoint ? previousWaypoint+' → '+(waypoint || 'Active waypoint') :
+    'To '+(waypoint || 'active waypoint');
+  setText(nav,active == null ? 'Waiting for GPS data' : !active ? 'No active GPS waypoint' : routeLabel);
+  nav.classList.toggle('route-destination', Boolean(active));
   const distance = read('GPS WP DISTANCE'), ete = read('GPS WP ETE');
   const desired = read('GPS WP DESIRED TRACK'), xte = read('GPS WP CROSS TRK');
   document.querySelector('#nav-detail').textContent = active ? [
     distance == null ? null : formatNumber(distance,1)+' NM',
     ete == null || ete <= 0 ? null : duration(ete)+' ETE',
-    desired == null ? null : formatNumber(desired)+'° desired track',
+    desired == null ? null : formatNumber(desired)+'° M desired track',
+    read('GPS WP BEARING') == null ? null : formatNumber(read('GPS WP BEARING'))+'° M bearing',
+    read('GPS IS APPROACH ACTIVE') ? 'Approach active' : read('GPS IS DIRECTTO FLIGHTPLAN') ? 'GPS direct-to' : null,
     xte == null ? null : formatNumber(xte,2)+' NM cross-track'
   ].filter(Boolean).join(' · ') : '';
   const direction = read('AMBIENT WIND DIRECTION'), speed = read('AMBIENT WIND VELOCITY');
@@ -164,7 +280,16 @@ function drawNavigation(reference) {
   const active = navToggle.checked && position && read('GPS IS ACTIVE WAY POINT') && Number.isFinite(lat) && Number.isFinite(lon);
   if (active) {
     const target = [lat,wrapNear(lon,reference)];
-    navLine.setLatLngs([[position[0],reference],target]);
+    const own = [position[0],reference];
+    const prevLat=read('GPS WP PREV LAT'), prevLon=read('GPS WP PREV LON');
+    const previous=read('GPS WP PREV VALID') && !read('GPS IS DIRECTTO FLIGHTPLAN') && Number.isFinite(prevLat) && Number.isFinite(prevLon) ?
+      [prevLat,wrapNear(prevLon,reference)] : null;
+    navLine.setLatLngs([own,target]);
+    courseLine.setLatLngs(previous?[previous,target]:[]);
+    routePoints=previous?[own,previous,target]:[own,target];
+    fitRoute.disabled=false;
+    legLegend.hidden=!previous;
+    directLegend.hidden=false;
     waypointMarker.setLatLng(target);
     if (!map.hasLayer(waypointMarker)) waypointMarker.addTo(map);
     const label = document.createElement('span');
@@ -173,13 +298,18 @@ function drawNavigation(reference) {
     else waypointMarker.bindTooltip(label);
   } else {
     navLine.setLatLngs([]);
+    courseLine.setLatLngs([]);
+    routePoints=[];
+    fitRoute.disabled=true;
+    legLegend.hidden=true;
+    directLegend.hidden=true;
     waypointMarker.remove();
   }
   const wanted = new Set();
   const bounds = map.getBounds().pad(.06);
   const visible = position ? facilities.filter(f => f.kind === 'Airport' ? airportToggle.checked : navaidToggle.checked) : [];
   for (const facility of visible) {
-    const key = [facility.kind,facility.id,facility.lat,facility.lon].join(':');
+    const key = facilityKey(facility);
     wanted.add(key);
     const point = [facility.lat,wrapNear(facility.lon,reference)];
     if (!bounds.contains(point)) { wanted.delete(key); continue; }
@@ -193,6 +323,7 @@ function drawNavigation(reference) {
         ' · '+(facility.frequency/1e6).toFixed(2)+' MHz' : ' · '+(facility.frequency/1000).toFixed(1)+' kHz';
       label.textContent = facility.id+' · '+facility.kind+frequency+' · '+formatNumber(facility.altitude)+' ft MSL';
       icon.bindTooltip(label);
+      if (facility.kind==='Airport') icon.on('click',()=>{airportKey=key;updateAirports();});
       facilityMarkers.set(key,icon);
     } else if (!icon.getLatLng().equals(L.latLng(point))) icon.setLatLng(point);
   }
@@ -204,7 +335,7 @@ function drawNavigation(reference) {
 }
 const trafficToggle = document.querySelector('#traffic-toggle');
 const trafficStatus = document.querySelector('#traffic-status');
-const units = {degrees:'°',feet:' ft',knots:' kt','feet per minute':' ft/min',gallons:' gal',volts:' V',rpm:' rpm',percent:'%',MHz:' MHz','nautical miles':' NM',celsius:' °C',millibars:' hPa',meters:' m'};
+const units = {degrees:'°',feet:' ft',knots:' kt','feet per minute':' ft/min',gallons:' gal',volts:' V',rpm:' rpm',percent:'%',MHz:' MHz','nautical miles':' NM',celsius:' °C',millibars:' hPa',meters:' m',inHg:' inHg'};
 function build(nextFields) {
   fields = nextFields;
   fields.forEach((field,i) => fieldIndices.set(field[2],i));
@@ -245,6 +376,7 @@ function render(values) {
   });
   position = values[0] != null && values[1] != null ? [values[0], values[1]] : null;
   copy.disabled = !position;
+  updateAirports();
   heading = values[5] ?? 0;
   ownAltitude = values[2] ?? null;
   const transmitter = fields.findIndex(field => field[2] === 'PILOT TRANSMITTING');
@@ -265,6 +397,35 @@ const searchCount = document.querySelector('#search-count');
 const emptyTraffic = document.querySelector('#traffic-empty');
 const theme = document.querySelector('#map-theme');
 const mapElement = document.querySelector('#map');
+const mapView = document.querySelector('#map-view');
+const pfdView = document.querySelector('#pfd-view');
+const mapButton = document.querySelector('#show-map');
+const pfdButton = document.querySelector('#show-pfd');
+const pfdCanvas = document.querySelector('#pfd-canvas');
+const pfdContext = pfdCanvas.getContext('2d');
+let currentView = 'map';
+let pfdVisible = false;
+const deckGrid=document.querySelector('#deck-grid');
+const deckButton=document.querySelector('#show-deck');
+const trafficBoard=document.querySelector('#traffic-board');
+function setView(view) {
+  currentView=view;
+  pfdVisible=view!=='map';
+  pfdView.hidden=!pfdVisible;
+  mapView.hidden=view==='pfd';
+  trafficBoard.hidden=view==='pfd';
+  deckGrid.dataset.view=view;
+  mapButton.setAttribute('aria-pressed',view==='map');
+  pfdButton.setAttribute('aria-pressed',view==='pfd');
+  deckButton.setAttribute('aria-pressed',view==='deck');
+  if (view!=='pfd' && map) map.invalidateSize({pan:false,debounceMoveend:true});
+  try {localStorage.setItem('msfs-dashboard-view',view);} catch {}
+  draw();
+}
+mapButton.addEventListener('click', () => setView('map'));
+pfdButton.addEventListener('click', () => setView('pfd'));
+deckButton.addEventListener('click', () => setView('deck'));
+new ResizeObserver(() => { if (pfdVisible && !document.hidden) drawPfd(); }).observe(pfdCanvas);
 const pauseMap = document.querySelector('#pause-map');
 pauseMap.addEventListener('change', draw);
 const centerTraffic = document.createElement('button');
@@ -492,6 +653,8 @@ function updateGauges(values) {
 }
 function draw() {
   if (document.hidden) return;
+  if (pfdVisible) drawPfd();
+  if (currentView === 'pfd') return;
   if (pauseMap.checked) {
     renderTraffic(position?.[1] ?? 0);
     return;
@@ -508,6 +671,7 @@ function draw() {
     }).addTo(map);
     facilityLayer = L.layerGroup().addTo(map);
     trafficLayer = L.layerGroup().addTo(map);
+    courseLine = L.polyline([], {color:'#f38ade',weight:3,interactive:false}).addTo(map);
     navLine = L.polyline([], {color:'#f38ade', weight:3, dashArray:'7 5', interactive:false}).addTo(map);
     waypointMarker = L.marker([0,0], {title:'Active GPS waypoint',
       icon:L.divIcon({className:'waypoint-icon',html:'◆',iconSize:[18,18],iconAnchor:[9,9]})});
@@ -550,6 +714,112 @@ copy.onclick = async () => {
   try { await navigator.clipboard.writeText(coordinates); }
   catch { window.prompt('GPS coordinates', coordinates); }
 };
+function drawPfd() {
+  const w = pfdCanvas.clientWidth, h = pfdCanvas.clientHeight;
+  if (!pfdContext || !w || !h) return;
+  const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+  if (pfdCanvas.width !== Math.round(w*ratio) || pfdCanvas.height !== Math.round(h*ratio)) {
+    pfdCanvas.width = Math.round(w*ratio);
+    pfdCanvas.height = Math.round(h*ratio);
+  }
+  const ctx = pfdContext;
+  ctx.setTransform(ratio,0,0,ratio,0,0);
+  const ink='#eff9fc', cyan='#88ead7', muted='#a8bfce';
+  const fill = (color,x,y,width,height) => {
+    ctx.fillStyle=color; ctx.fillRect(x,y,width,height);
+  };
+  const label = (text,x,y,color=ink,size=12,align='center') => {
+    ctx.fillStyle=color; ctx.font='600 '+size+'px Segoe UI, sans-serif';
+    ctx.textAlign=align; ctx.textBaseline='middle'; ctx.fillText(text,x,y);
+  };
+  const line = (points,color=ink,width=1) => {
+    ctx.strokeStyle=color; ctx.lineWidth=width; ctx.beginPath();
+    points.forEach(([x,y],i) => i ? ctx.lineTo(x,y) : ctx.moveTo(x,y)); ctx.stroke();
+  };
+  const number = (v,dp=0) => v == null ? '—' : formatNumber(v,dp);
+  const bearing = v => v == null ? '—' : String((Math.round(v)%360+360)%360).padStart(3,'0')+'°';
+  const pitch = read('PLANE PITCH DEGREES'), bank = read('PLANE BANK DEGREES');
+  const ias = read('AIRSPEED INDICATED'), alt = read('INDICATED ALTITUDE');
+  const heading = read('PLANE HEADING DEGREES MAGNETIC'), vs = read('VERTICAL SPEED');
+  const baro=read('KOHLSMAN SETTING HG:1'), tas=read('AIRSPEED TRUE'), gs=read('GROUND VELOCITY');
+  const ap=read('AUTOPILOT MASTER'), targetAlt=read('AUTOPILOT ALTITUDE LOCK VAR:1'), targetHdg=read('AUTOPILOT HEADING LOCK DIR:1');
+  setText(document.querySelector('#pfd-attitude'), pitch == null || bank == null ? '—' :
+    number(Math.abs(pitch),1)+'° '+(pitch <= 0 ? 'up' : 'down')+' / '+number(Math.abs(bank),1)+'° '+(bank >= 0 ? 'L' : 'R'));
+  setText(document.querySelector('#pfd-tas'), tas == null ? '—' : number(tas)+' kt');
+  setText(document.querySelector('#pfd-gs'), gs == null ? '—' : number(gs)+' kt');
+  setText(document.querySelector('#pfd-baro'), baro == null ? '—' : number(baro,2)+' inHg');
+  setText(document.querySelector('#pfd-ap'), (ap == null ? '—' : ap ? 'On' : 'Off') + (targetAlt == null ? '' : ' · '+number(targetAlt)+' ft'));
+  setText(document.querySelector('#pfd-hdg'), bearing(targetHdg));
+  fill('#09121a',0,0,w,h);
+  const tape = Math.min(99,Math.max(51,w*.16)), side = 7, bottom = h-55, top=25, mid=(top+bottom)/2, center=w/2;
+  const attLeft=side+tape+5, attRight=w-side-tape-5;
+  if (pitch != null && bank != null) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(attLeft,top,attRight-attLeft,bottom-top); ctx.clip();
+    ctx.translate(center,mid); ctx.rotate(bank*Math.PI/180);
+    const horizon = -pitch * (bottom-top)/50;
+    const extent = Math.max(w,h)*3;
+    fill('#205c84',-extent,horizon-extent,extent*2,extent);
+    fill('#68492f',-extent,horizon,extent*2,extent);
+    line([[-extent,horizon],[extent,horizon]],ink,2);
+    for(let degrees=-30;degrees<=30;degrees+=5) {
+      if (!degrees) continue;
+      const y=horizon-degrees*(bottom-top)/50, half=degrees%10===0?23:13;
+      line([[-half,y],[half,y]],ink);
+      if(degrees%10===0) {
+        label(String(Math.abs(degrees)),-half-13,y,ink,10);
+        label(String(Math.abs(degrees)),half+13,y,ink,10);
+      }
+    }
+    ctx.restore();
+    const radius=Math.min(55,(attRight-attLeft)*.29);
+    for(const tick of [-60,-45,-30,-20,-10,0,10,20,30,45,60]) {
+      const a=tick*Math.PI/180;
+      line([[center+Math.sin(a)*radius,mid-Math.cos(a)*radius],
+            [center+Math.sin(a)*(radius+5),mid-Math.cos(a)*(radius+5)]]);
+    }
+    line([[center-28,mid],[center-12,mid],[center-6,mid+5],[center,mid],[center+6,mid+5],[center+12,mid],[center+28,mid]],'#ffe17a',2.5);
+    line([[center-4,mid-radius+11],[center,mid-radius+5],[center+4,mid-radius+11]],'#ffe17a',2);
+  } else {
+    fill('#142331',attLeft,top,attRight-attLeft,bottom-top);
+    label('ATTITUDE UNAVAILABLE',center,mid,muted,Math.min(12,w*.028));
+  }
+  function drawTape(x,current,step,span,title,unit) {
+    fill('#172939',x,top,tape,bottom-top);
+    label(title,x+tape/2,13,muted,10);
+    label(unit,x+tape/2,bottom-9,muted,9);
+    if (current != null) {
+      const from=Math.ceil((current-span)/step)*step;
+      for(let tick=from;tick<=current+span;tick+=step) {
+        if(title==='IAS' && tick<0) continue;
+        const y=mid+(current-tick)*(bottom-top-35)/(2*span);
+        line([[x+tape-9,y],[x+tape-3,y]],muted);
+        label(number(tick),x+tape-13,y,ink,tape<60?10:12,'right');
+      }
+    }
+    fill('#071015',x+2,mid-13,tape-4,26);
+    line([[x+2,mid-13],[x+tape-2,mid-13],[x+tape-2,mid+13],[x+2,mid+13],[x+2,mid-13]],cyan);
+    label(number(current),x+tape/2,mid,ink,tape<60?15:19);
+  }
+  drawTape(side,ias,10,35,'IAS','KT');
+  drawTape(w-side-tape,alt,100,350,'BARO ALT','FT');
+  fill('#172939',attLeft,bottom+6,attRight-attLeft,36);
+  if(heading != null) {
+    const span=Math.min(55,(attRight-attLeft)/3);
+    for(let tick=Math.ceil((heading-span)/10)*10;tick<=heading+span;tick+=10) {
+      const x=center+(tick-heading)*(attRight-attLeft-12)/(2*span);
+      line([[x,bottom+8],[x,bottom+14]],muted);
+      const hdg=(tick%360+360)%360;
+      label(({0:'N',90:'E',180:'S',270:'W'})[hdg] || String(hdg/10),x,bottom+21,ink,10);
+    }
+  }
+  fill('#071015',center-29,bottom+13,58,24);
+  label(bearing(heading)+' M',center,bottom+25,cyan,12);
+  label('V/S',side+tape/2,bottom+13,muted,9);
+  label(vs == null ? '—' : (vs>0?'+':'')+number(vs),side+tape/2,bottom+29,cyan,12);
+  label('FT/MIN',w-side-tape/2,bottom+29,muted,9);
+}
+
 let refreshTimer;
 let inFlight = false;
 async function update() {
@@ -557,7 +827,7 @@ async function update() {
   inFlight = true;
   clearTimeout(refreshTimer);
   try {
-    const response = await fetch('./api/telemetry?ui=2', {cache:'no-store', signal:AbortSignal.timeout(3000)});
+    const response = await fetch('./api/telemetry?ui=4', {cache:'no-store', signal:AbortSignal.timeout(3000)});
     if (!response.ok) throw Error(response.status);
     const data = await response.json();
     if (document.hidden || !data.fields) return;
@@ -567,10 +837,11 @@ async function update() {
     traffic = data.traffic || [];
     facilities = data.facilities || [];
     waypoint = data.waypoint || '';
+    previousWaypoint = data.previousWaypoint || '';
     render(data.values); draw();
   } catch {
     status.textContent = 'Dashboard server unavailable';
-    track = []; traffic = []; facilities = []; waypoint = ''; render({}); draw();
+    track = []; traffic = []; facilities = []; waypoint = ''; previousWaypoint = ''; render({}); draw();
   } finally {
     inFlight = false;
     if (!document.hidden) refreshTimer = setTimeout(update, 3000);
@@ -581,7 +852,10 @@ document.addEventListener('visibilitychange', () => {
   clearTimeout(refreshTimer);
   if (!document.hidden) update();
 });
-draw(); update();
+let savedView = 'map';
+try {savedView=localStorage.getItem('msfs-dashboard-view') || 'map';} catch {}
+setView(['map','pfd','deck'].includes(savedView)?savedView:'map');
+update();
 </script>
 
 
