@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Excluded the pilot's own aircraft from nearby traffic using the simulator object ID or registration and position. Used the model title when traffic reports a localization token.\n\n- Reduced map and traffic redraws, paused hidden tabs and idle SimConnect sessions, and added a map redraw pause control.
+
+- Added active GPS waypoint guidance, local simulated weather, and nearby airport, VOR, and NDB layers.
+
 - Added nearby aircraft search and sorting, persistent map themes, and a control to center the map on a selected contact.
 
 - Added aircraft type to nearby traffic and an own-aircraft transmit indicator when the simulator reports it.

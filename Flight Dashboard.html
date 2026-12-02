@@ -31,8 +31,8 @@ dd{margin:0;font-variant-numeric:tabular-nums;text-align:right}
 .traffic-icon span{display:grid;place-items:center;width:24px;height:24px;border:2px solid #643700;border-radius:50%;background:#ffcf7d;color:#542a00;font-size:13px}
 .traffic-status{display:block;margin-top:.5rem}
 #map{background:#101b22}
-#map[data-theme="radar"] .leaflet-tile-pane{filter:grayscale(1) invert(1) brightness(.72) contrast(1.12)}
-#map[data-theme="contrast"] .leaflet-tile-pane{filter:grayscale(1) contrast(1.35)}
+#map[data-theme="radar"] .leaflet-tile{filter:grayscale(1) invert(1) brightness(.72) contrast(1.12)}
+#map[data-theme="contrast"] .leaflet-tile{filter:grayscale(1) contrast(1.35)}
 #map[data-theme="street"],#map[data-theme="contrast"]{background:#c9d4d2}
 #map[data-theme="street"] .aircraft,#map[data-theme="street"] .traffic-icon,
 #map[data-theme="contrast"] .aircraft,#map[data-theme="contrast"] .traffic-icon{filter:drop-shadow(0 0 2px #072132) drop-shadow(0 0 1px #072132)}
@@ -65,15 +65,32 @@ input[type="search"]{width:min(100%,19rem)}
 #search-count{align-self:center;color:#aec3d1}
 #traffic-empty{color:#aec3d1;padding:.55rem 0}
 #center-traffic{margin-top:.55rem}
+.map-layers{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;padding:.55rem 0;color:#d7e5eb;font-size:.88rem}
+.flight-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:.65rem;margin-top:.65rem}
+.flight-strip .card{display:grid;gap:.35rem}
+.facility-icon,.waypoint-icon{font:bold 15px Segoe UI,sans-serif;text-align:center;color:#bef2ff;text-shadow:0 0 3px #00141c,0 0 5px #00141c}
+.facility-icon.ndb{color:#f6b6ff}
+.waypoint-icon{color:#fca8f5}
+.wind-arrow{display:inline-block;color:#a5e6ff;font-weight:bold;line-height:1;transform-origin:center}
 </style>
 <header><h1>Flight Companion</h1><p id="status" role="status">Connecting…</p></header>
 <section class="card" aria-label="Moving map">
   <div class="track-head"><h2>Traffic radar</h2><div class="map-actions"><label>Map theme
     <select id="map-theme"><option value="radar">Dark radar</option><option value="street">Street</option><option value="contrast">High contrast</option></select>
-  </label><label><input id="follow" type="checkbox" checked> Follow aircraft</label><label><input id="traffic-toggle" type="checkbox" checked> Traffic</label><button id="copy" disabled>Copy GPS</button></div></div>
+  </label><label><input id="follow" type="checkbox" checked> Follow aircraft</label><label><input id="traffic-toggle" type="checkbox" checked> Traffic</label><label><input id="pause-map" type="checkbox"> Pause map redraw</label><button id="copy" disabled>Copy GPS</button></div></div>
+  <div class="map-layers">
+    <label><input id="nav-layer" type="checkbox" checked> Active waypoint</label>
+    <label><input id="airport-layer" type="checkbox" checked> Airports</label>
+    <label><input id="navaid-layer" type="checkbox" checked> VOR / NDB</label>
+    <span id="facility-status"></span>
+  </div>
   <div id="map" data-theme="radar" aria-label="Aircraft location on OpenStreetMap"></div>
   <div class="legend"><span><b>◆</b> Your aircraft</span><span><b>◆</b> Simulator traffic</span><span id="tx-status" hidden>Own radio transmitting</span></div>
   <small id="traffic-status" class="traffic-status">Waiting for traffic data</small>
+</section>
+<section class="flight-strip" aria-label="Navigation and weather">
+  <div class="card"><h2>GPS guidance</h2><div id="nav-summary">Waiting for GPS data</div><small id="nav-detail"></small></div>
+  <div class="card"><h2>Weather at aircraft</h2><div><span id="wind-arrow" class="wind-arrow" aria-hidden="true">↑</span> <span id="wind-summary">Waiting for weather data</span></div><small id="weather-summary"></small></div>
 </section>
 <section class="card traffic-board" aria-label="Nearby aircraft telemetry">
   <h2>Nearby aircraft</h2>
@@ -99,12 +116,98 @@ const systems = document.querySelector('#systems');
 const copy = document.querySelector('#copy');
 let heading = 0;
 const labels = [];
-let fields = [], track = [], position = null, traffic = [];
+let fields = [], track = [], position = null, traffic = [], facilities = [], waypoint = "", readings = {};
+let facilityLayer, navLine, waypointMarker;
+const facilityMarkers = new Map();
+const fieldIndices = new Map();
+const airportToggle = document.querySelector('#airport-layer');
+const navaidToggle = document.querySelector('#navaid-layer');
+const navToggle = document.querySelector('#nav-layer');
+for (const control of [airportToggle,navaidToggle,navToggle]) control.addEventListener('change', draw);
+function read(name) { return readings[fieldIndices.get(name)]; }
+function duration(v) {
+  const seconds = Math.max(0, Math.round(v));
+  return Math.floor(seconds/60) + ':' + String(seconds%60).padStart(2,'0');
+}
+function precip(v) { return v & 8 ? 'Snow' : v & 4 ? 'Rain' : v & 2 ? 'None' : '—'; }
+
+function updateFlightStrip() {
+  const active = read('GPS IS ACTIVE WAY POINT');
+  const nav = document.querySelector('#nav-summary');
+  nav.textContent = active == null ? 'Waiting for GPS data' : !active ? 'No active GPS waypoint' : waypoint || 'Active waypoint';
+  const distance = read('GPS WP DISTANCE'), ete = read('GPS WP ETE');
+  const desired = read('GPS WP DESIRED TRACK'), xte = read('GPS WP CROSS TRK');
+  document.querySelector('#nav-detail').textContent = active ? [
+    distance == null ? null : formatNumber(distance,1)+' NM',
+    ete == null || ete <= 0 ? null : duration(ete)+' ETE',
+    desired == null ? null : formatNumber(desired)+'° desired track',
+    xte == null ? null : formatNumber(xte,2)+' NM cross-track'
+  ].filter(Boolean).join(' · ') : '';
+  const direction = read('AMBIENT WIND DIRECTION'), speed = read('AMBIENT WIND VELOCITY');
+  const arrow = document.querySelector('#wind-arrow');
+  arrow.hidden = direction == null || speed == null || speed < 1;
+  // The arrow points downwind; the text reports where the wind comes from.
+  arrow.style.transform = 'rotate('+((direction ?? 0)+180)+'deg)';
+  document.querySelector('#wind-summary').textContent = speed == null ? 'Waiting for weather data' :
+    speed < 1 ? 'Wind calm' : (direction == null ? '' : String(Math.round(direction)%360).padStart(3,'0')+'° true at ')+formatNumber(speed)+' kt';
+  const temp = read('AMBIENT TEMPERATURE'), pressure = read('SEA LEVEL PRESSURE'), visibility = read('AMBIENT VISIBILITY');
+  const rain = read('AMBIENT PRECIP STATE');
+  document.querySelector('#weather-summary').textContent = [
+    temp == null ? null : formatNumber(temp,1)+' °C',
+    pressure == null ? null : formatNumber(pressure,1)+' hPa sea level',
+    visibility == null ? null : formatNumber(visibility/1609.344,1)+' mi visibility',
+    rain == null || precip(rain) === '—' ? null : 'Precipitation: '+precip(rain)
+  ].filter(Boolean).join(' · ');
+}
+function drawNavigation(reference) {
+  const lat = read('GPS WP NEXT LAT'), lon = read('GPS WP NEXT LON');
+  const active = navToggle.checked && position && read('GPS IS ACTIVE WAY POINT') && Number.isFinite(lat) && Number.isFinite(lon);
+  if (active) {
+    const target = [lat,wrapNear(lon,reference)];
+    navLine.setLatLngs([[position[0],reference],target]);
+    waypointMarker.setLatLng(target);
+    if (!map.hasLayer(waypointMarker)) waypointMarker.addTo(map);
+    const label = document.createElement('span');
+    label.textContent = waypoint || 'Active GPS waypoint';
+    if (waypointMarker.getTooltip()) waypointMarker.setTooltipContent(label);
+    else waypointMarker.bindTooltip(label);
+  } else {
+    navLine.setLatLngs([]);
+    waypointMarker.remove();
+  }
+  const wanted = new Set();
+  const bounds = map.getBounds().pad(.06);
+  const visible = position ? facilities.filter(f => f.kind === 'Airport' ? airportToggle.checked : navaidToggle.checked) : [];
+  for (const facility of visible) {
+    const key = [facility.kind,facility.id,facility.lat,facility.lon].join(':');
+    wanted.add(key);
+    const point = [facility.lat,wrapNear(facility.lon,reference)];
+    if (!bounds.contains(point)) { wanted.delete(key); continue; }
+    let icon = facilityMarkers.get(key);
+    if (!icon) {
+      const symbol = {Airport:'⊕', VOR:'◇', NDB:'◌'}[facility.kind] || '·';
+      icon = L.marker(point, {icon:L.divIcon({className:'facility-icon '+facility.kind.toLowerCase(),html:symbol,iconSize:[16,16],iconAnchor:[8,8]}),
+                              title:facility.id+' '+facility.kind, zIndexOffset:-100}).addTo(facilityLayer);
+      const label = document.createElement('span');
+      const frequency = facility.frequency == null ? '' : facility.kind === 'VOR' ?
+        ' · '+(facility.frequency/1e6).toFixed(2)+' MHz' : ' · '+(facility.frequency/1000).toFixed(1)+' kHz';
+      label.textContent = facility.id+' · '+facility.kind+frequency+' · '+formatNumber(facility.altitude)+' ft MSL';
+      icon.bindTooltip(label);
+      facilityMarkers.set(key,icon);
+    } else if (!icon.getLatLng().equals(L.latLng(point))) icon.setLatLng(point);
+  }
+  for (const [key,icon] of facilityMarkers) {
+    if (!wanted.has(key)) { facilityLayer.removeLayer(icon); facilityMarkers.delete(key); }
+  }
+  document.querySelector('#facility-status').textContent = position && (airportToggle.checked || navaidToggle.checked) ?
+    visible.length ? visible.length+' facilities within 60 NM' : 'No facilities reported yet' : '';
+}
 const trafficToggle = document.querySelector('#traffic-toggle');
 const trafficStatus = document.querySelector('#traffic-status');
-const units = {degrees:'°',feet:' ft',knots:' kt','feet per minute':' ft/min',gallons:' gal',volts:' V',rpm:' rpm',percent:'%',MHz:' MHz'};
+const units = {degrees:'°',feet:' ft',knots:' kt','feet per minute':' ft/min',gallons:' gal',volts:' V',rpm:' rpm',percent:'%',MHz:' MHz','nautical miles':' NM',celsius:' °C',millibars:' hPa',meters:' m'};
 function build(nextFields) {
   fields = nextFields;
+  fields.forEach((field,i) => fieldIndices.set(field[2],i));
   const groups = new Map();
   fields.forEach(([group, name], i) => {
     if (!groups.has(group)) {
@@ -125,9 +228,12 @@ function build(nextFields) {
   });
 }
 function render(values) {
+  readings = values;
+  updateFlightStrip();
   fields.forEach(([, , , unit, format], i) => {
     const v = values[i];
     labels[i].textContent = v == null ? '—' : unit === 'bool' ? (v ? 'Yes' : 'No') :
+      format === 'time' ? duration(v) : format === 'precip' ? precip(v) :
       format === 'squawk' ? Math.round(v).toString(16).padStart(4, '0') :
       unit === 'MHz' && v <= 0 ? '—' :
       format === 'pct' ? Math.round(v * 100) + '%' : v.toLocaleString(undefined, {
@@ -159,6 +265,8 @@ const searchCount = document.querySelector('#search-count');
 const emptyTraffic = document.querySelector('#traffic-empty');
 const theme = document.querySelector('#map-theme');
 const mapElement = document.querySelector('#map');
+const pauseMap = document.querySelector('#pause-map');
+pauseMap.addEventListener('change', draw);
 const centerTraffic = document.createElement('button');
 centerTraffic.id = 'center-traffic';
 centerTraffic.textContent = 'Center on aircraft';
@@ -221,12 +329,13 @@ function renderTraffic(reference) {
   };
   matches.sort((a,b) => compare[sort.value](a,b) || a.range-b.range || a.id-b.id);
   const ids = new Set(contacts.map(a => a.id));
-  const matchingIds = new Set(matches.map(a => a.id));
-  const count = matches.length + ' of ' + contacts.length + ' aircraft';
+  const matchingIds = new Set(matches.slice(0,40).map(a => a.id));
+  const count = matches.length + ' of ' + contacts.length + ' aircraft' + (matches.length > 40 ? ' · first 40 listed' : '');
   if (searchCount.textContent !== count) searchCount.textContent = count;
   emptyTraffic.hidden = matches.length > 0;
   emptyTraffic.textContent = contacts.length ? 'No aircraft match your search.' : 'No nearby aircraft reported.';
   const now = Date.now() / 1000;
+  const displayed = matches.slice(0, 40);
   for (const aircraft of contacts) {
     const samples = histories.get(aircraft.id) || [];
     const prev = samples.at(-1);
@@ -246,15 +355,15 @@ function renderTraffic(reference) {
       rows.set(aircraft.id, row);
     }
     row.setAttribute('aria-selected', aircraft.id === selectedId);
-    row.cells[0].firstElementChild.textContent = aircraft.label;
-    row.cells[1].textContent = aircraft.type || '—';
+    setText(row.cells[0].firstElementChild, aircraft.label);
+    setText(row.cells[1], aircraft.type || '—');
     row.cells[1].title = aircraft.type || '';
-    row.cells[2].textContent = formatNumber(aircraft.range,1) + ' NM';
-    row.cells[3].textContent = formatNumber(aircraft.altitude) + ' ft';
-    row.cells[4].textContent = formatNumber(aircraft.speed) + ' kt';
+    setText(row.cells[2], formatNumber(aircraft.range,1) + ' NM');
+    setText(row.cells[3], formatNumber(aircraft.altitude) + ' ft');
+    setText(row.cells[4], formatNumber(aircraft.speed) + ' kt');
   }
   let cursor = trafficRows.firstElementChild;
-  for (const a of matches) {
+  for (const a of displayed) {
     const row = rows.get(a.id);
     if (row !== cursor) trafficRows.insertBefore(row, cursor);
     cursor = row.nextElementSibling;
@@ -285,12 +394,23 @@ function renderTraffic(reference) {
   for (const value of detailValues.values()) value.textContent = values[index++];
   centerTraffic.disabled = !map;
   if (!detail.contains(detailTitle)) detail.replaceChildren(detailTitle, detailList, centerTraffic);
-  if (selectedTrail) selectedTrail.setLatLngs(samples.map(a => [a.lat, wrapNear(a.lon, reference)]));
+  if (selectedTrail && !pauseMap.checked && !document.hidden) selectedTrail.setLatLngs(samples.map(a => [a.lat, wrapNear(a.lon, reference)]));
 }
 function wrapNear(longitude, reference) {
   return reference + ((longitude-reference+540)%360+360)%360-180;
 }
 const targets = new Map();
+function setText(element, value) {
+  if (element.textContent !== value) element.textContent = value;
+}
+function visibleTargets(reference) {
+  const bounds = map.getBounds().pad(.06);
+  const visible = traffic.filter(a => bounds.contains([a.lat, wrapNear(a.lon,reference)]));
+  visible.sort((a,b) => (a.id === selectedId ? -1 : b.id === selectedId ? 1 :
+    (a.lat-position[0])**2 + (wrapNear(a.lon, reference)-reference)**2 -
+    (b.lat-position[0])**2 - (wrapNear(b.lon, reference)-reference)**2));
+  return visible.slice(0,32);
+}
 function drawTraffic(reference) {
   const show = trafficToggle.checked && position;
   trafficStatus.textContent = !trafficToggle.checked ? 'Traffic hidden' :
@@ -298,7 +418,7 @@ function drawTraffic(reference) {
     traffic.length ? traffic.length + ' nearby aircraft · within 20 NM' :
     'No aircraft reported within 20 NM';
   const current = new Set();
-  if (show) for (const aircraft of traffic) {
+  if (show) for (const aircraft of visibleTargets(reference)) {
     current.add(aircraft.id);
     let target = targets.get(aircraft.id);
     if (!target) {
@@ -309,13 +429,17 @@ function drawTraffic(reference) {
       targets.set(aircraft.id, target);
     }
     const lon = reference + ((aircraft.lon - reference + 540) % 360 + 360) % 360 - 180;
-    target.setLatLng([aircraft.lat, lon]);
+    if (!target.getLatLng().equals(L.latLng(aircraft.lat, lon), .00001)) target.setLatLng([aircraft.lat, lon]);
     target.getElement().classList.toggle('selected', aircraft.id === selectedId);
     target.getElement().firstElementChild.style.transform = 'rotate(' + aircraft.heading + 'deg)';
-    const text = document.createElement('span');
-    text.textContent = [aircraft.label, aircraft.type].filter(Boolean).join(' · ') + ' · ' + Math.round(aircraft.altitude).toLocaleString() + ' ft MSL · ' + Math.round(aircraft.speed) + ' kt';
-    if (target.getTooltip()) target.setTooltipContent(text);
-    else target.bindTooltip(text);
+    const tooltip = [aircraft.label, aircraft.type].filter(Boolean).join(' · ') + ' · ' + Math.round(aircraft.altitude).toLocaleString() + ' ft MSL · ' + Math.round(aircraft.speed) + ' kt';
+    if (target.tooltipText !== tooltip) {
+      const text = document.createElement('span');
+      text.textContent = tooltip;
+      if (target.getTooltip()) target.setTooltipContent(text);
+      else target.bindTooltip(text);
+      target.tooltipText = tooltip;
+    }
   }
   for (const [id, target] of targets) {
     if (!current.has(id)) {
@@ -367,17 +491,26 @@ function updateGauges(values) {
   }
 }
 function draw() {
+  if (document.hidden) return;
+  if (pauseMap.checked) {
+    renderTraffic(position?.[1] ?? 0);
+    return;
+  }
   if (!window.L) {
     document.querySelector('#map').textContent = 'Map library unavailable. Telemetry is still updating.';
     renderTraffic(position?.[1] ?? 0);
     return;
   }
   if (!map) {
-    map = L.map('map', {worldCopyJump:true}).setView([39, -96], 4);
+    map = L.map('map', {worldCopyJump:true, zoomAnimation:false, fadeAnimation:false, markerZoomAnimation:false}).setView([39, -96], 4);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom:19, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+      maxZoom:19, updateWhenIdle:true, keepBuffer:1, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
     }).addTo(map);
+    facilityLayer = L.layerGroup().addTo(map);
     trafficLayer = L.layerGroup().addTo(map);
+    navLine = L.polyline([], {color:'#f38ade', weight:3, dashArray:'7 5', interactive:false}).addTo(map);
+    waypointMarker = L.marker([0,0], {title:'Active GPS waypoint',
+      icon:L.divIcon({className:'waypoint-icon',html:'◆',iconSize:[18,18],iconAnchor:[9,9]})});
     selectedTrail = L.polyline([], {color:'#92caff', weight:3, dashArray:'5 5', interactive:false}).addTo(map);
     trail = L.polyline([], {color:'#00746d', weight:3}).addTo(map);
     const icon = L.divIcon({className:'aircraft',html:'<span aria-hidden="true">▲</span>',iconSize:[28,28],iconAnchor:[14,14]});
@@ -389,6 +522,7 @@ function draw() {
   }
   if (!position) {
     drawTraffic(0);
+    drawNavigation(0);
     renderTraffic(0);
     marker.remove();
     trail.setLatLngs([]);
@@ -397,14 +531,15 @@ function draw() {
   }
   const center = map.getCenter().lng;
   const point = [position[0], wrapNear(position[1], center)];
-  trail.setLatLngs(track.map(([lat, lon]) => [lat, wrapNear(lon, point[1])]));
+  trail.setLatLngs(track.slice(-180).map(([lat, lon]) => [lat, wrapNear(lon, point[1])]));
   marker.setLatLng(point);
   if (!map.hasLayer(marker)) marker.addTo(map);
   marker.getElement().classList.toggle('transmitting', ownTransmitting);
   marker.getElement().firstElementChild.style.transform = 'rotate(' + heading + 'deg)';
   if (!mapReady && follow.checked) map.setView(point, 10);
-  else if (follow.checked && !map.getCenter().equals(L.latLng(point), .00001)) map.panTo(point, {animate:false});
+  else if (follow.checked && !map.getBounds().pad(-.25).contains(point)) map.panTo(point, {animate:false});
   drawTraffic(point[1]);
+  drawNavigation(point[1]);
   renderTraffic(point[1]);
   mapReady = true;
 }
@@ -415,23 +550,37 @@ copy.onclick = async () => {
   try { await navigator.clipboard.writeText(coordinates); }
   catch { window.prompt('GPS coordinates', coordinates); }
 };
+let refreshTimer;
+let inFlight = false;
 async function update() {
+  if (document.hidden || inFlight) return;
+  inFlight = true;
+  clearTimeout(refreshTimer);
   try {
-    const response = await fetch('./api/telemetry', {cache:'no-store', signal:AbortSignal.timeout(3000)});
+    const response = await fetch('./api/telemetry?ui=2', {cache:'no-store', signal:AbortSignal.timeout(3000)});
     if (!response.ok) throw Error(response.status);
     const data = await response.json();
-    if (!data.fields) return;
+    if (document.hidden || !data.fields) return;
     if (!fields.length) build(data.fields);
     status.textContent = data.status;
     track = data.track;
     traffic = data.traffic || [];
+    facilities = data.facilities || [];
+    waypoint = data.waypoint || '';
     render(data.values); draw();
   } catch {
     status.textContent = 'Dashboard server unavailable';
-    track = []; traffic = []; render({}); draw();
-  } finally { setTimeout(update, 1000); }
+    track = []; traffic = []; facilities = []; waypoint = ''; render({}); draw();
+  } finally {
+    inFlight = false;
+    if (!document.hidden) refreshTimer = setTimeout(update, 3000);
+  }
 }
 
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(refreshTimer);
+  if (!document.hidden) update();
+});
 draw(); update();
 </script>
 

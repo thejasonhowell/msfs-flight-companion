@@ -61,7 +61,25 @@ RADIOS = [
     for radio in ("COM", "NAV") for index in (1, 2) for mode in ("ACTIVE", "STANDBY")
 ] + [("Radios", "Transponder", "TRANSPONDER CODE:1", "BCO16", "squawk"),
      ("Radios", "Pilot transmitting", "PILOT TRANSMITTING", "bool", "")]
+NAV_WEATHER = [
+    ("Navigation", "Active waypoint", "GPS IS ACTIVE WAY POINT", "bool", ""),
+    ("Navigation", "Next waypoint latitude", "GPS WP NEXT LAT", "degrees", ".6f"),
+    ("Navigation", "Next waypoint longitude", "GPS WP NEXT LON", "degrees", ".6f"),
+    ("Navigation", "Distance to waypoint", "GPS WP DISTANCE", "nautical miles", ".1f"),
+    ("Navigation", "Time to waypoint", "GPS WP ETE", "seconds", "time"),
+    ("Navigation", "Desired track", "GPS WP DESIRED TRACK", "degrees", ".0f"),
+    ("Navigation", "Cross-track error", "GPS WP CROSS TRK", "nautical miles", "+.2f"),
+    ("Weather", "Wind from true", "AMBIENT WIND DIRECTION", "degrees", ".0f"),
+    ("Weather", "Wind speed", "AMBIENT WIND VELOCITY", "knots", ".0f"),
+    ("Weather", "Outside temperature", "AMBIENT TEMPERATURE", "celsius", ".1f"),
+    ("Weather", "Sea-level pressure", "SEA LEVEL PRESSURE", "millibars", ".1f"),
+    ("Weather", "Ambient visibility", "AMBIENT VISIBILITY", "meters", ".1f"),
+    ("Weather", "Precipitation", "AMBIENT PRECIP STATE", "mask", "precip"),
+]
 FIRST_REQUEST = 100
+WAYPOINT_REQUEST = 201
+OWN_ID_REQUEST = 202
+FACILITY_TYPES = {210: (0, "Airport"), 212: (2, "NDB"), 213: (3, "VOR")}
 TRAFFIC_REQUEST = 200
 TRAFFIC_PACKET = struct.Struct("<5d32s32s128s")
 
@@ -77,9 +95,16 @@ def packet_values(raw, field_count=len(FIELDS)):
     return None
 
 class SimConnect:
-    def __init__(self, extra_fields=(), traffic=False):
+    def __init__(self, extra_fields=(), traffic=False, navigation=False):
         self.fields = [*FIELDS, *extra_fields]
         self.traffic_enabled = traffic
+        self.own_object_id = 0
+        self.own_registration = ''
+        self.navigation_enabled = navigation
+        self.waypoint_name = ""
+        self.facilities = {}
+        self.facility_batches = {}
+        self.next_facilities = 0
         self.traffic = {}
         self.next_traffic = 0
         dll_path = find_simconnect()
@@ -97,6 +122,12 @@ class SimConnect:
             "RequestDataOnSimObjectType": [H, U, U, U, U],
             "GetNextDispatch": [H, c.POINTER(H), c.POINTER(U)],
         }
+        request_facilities = getattr(dll, "SimConnect_RequestFacilitiesList_EX1", None)
+        if request_facilities is None:
+            request_facilities = dll.SimConnect_RequestFacilitesList
+        request_facilities.argtypes = [H, U, U]
+        request_facilities.restype = c.c_int32
+        self.request_facilities = request_facilities
         for name, args in signatures.items():
             fn = getattr(dll, "SimConnect_" + name)
             fn.argtypes, fn.restype = args, c.c_int32
@@ -112,7 +143,12 @@ class SimConnect:
             if self.AddToDataDefinition(self.handle, index, name.encode(), unit.encode(), 4, 0, 0xFFFFFFFF) >= 0:
                 self.RequestDataOnSimObject(self.handle, index, index, 0, 4, 0, 0, 0, 0)
 
+        if self.navigation_enabled:
+            self.AddToDataDefinition(self.handle, WAYPOINT_REQUEST, b"GPS WP NEXT ID", None, 6, 0, 0xFFFFFFFF)
+            self.RequestDataOnSimObject(self.handle, WAYPOINT_REQUEST, WAYPOINT_REQUEST, 0, 4, 0, 0, 0, 0)
         if self.traffic_enabled:
+            self.AddToDataDefinition(self.handle, OWN_ID_REQUEST, b"ATC ID", None, 6, 0, 0xFFFFFFFF)
+            self.RequestDataOnSimObject(self.handle, OWN_ID_REQUEST, OWN_ID_REQUEST, 0, 4, 0, 0, 0, 0)
             fields = (
                 ("PLANE LATITUDE", "degrees", 4),
                 ("PLANE LONGITUDE", "degrees", 4),
@@ -128,8 +164,21 @@ class SimConnect:
                                          unit.encode() if unit else None, kind, 0, 0xFFFFFFFF)
 
     def nearby(self, now):
-        self.traffic = {key: value for key, value in self.traffic.items() if now - value[0] < 9}
-        return [target for _, target in self.traffic.values()]
+        self.traffic = {key: value for key, value in self.traffic.items() if now - value[0] < 23}
+        return [target for _, target in self.traffic.values() if not self.is_own_aircraft(target)]
+
+    def is_own_aircraft(self, target):
+        if self.own_object_id and target["id"] == self.own_object_id:
+            return True
+        if not self.own_registration or target["label"].casefold() != self.own_registration.casefold():
+            return False
+        lat, lon, alt = (self.values.get(index) for index in (0, 1, 2))
+        if lat is None or lon is None or alt is None:
+            return False
+        lon_delta = (target["lon"] - lon + 180) % 360 - 180
+        return (abs(target["lat"] - lat) < .025
+                and abs(lon_delta * math.cos(math.radians(lat))) < .025
+                and abs(target["altitude"] - alt) < 300)
 
     def read_traffic(self, raw, now):
         if len(raw) < 40 + TRAFFIC_PACKET.size:
@@ -140,20 +189,80 @@ class SimConnect:
         lat, lon, altitude, heading, speed, identifier, model, title = TRAFFIC_PACKET.unpack_from(raw, 40)
         if not all(map(math.isfinite, (lat, lon, altitude, heading, speed))) or abs(lat) > 90 or abs(lon) > 180:
             return
-        own_lat, own_lon = self.values.get(0), self.values.get(1)
-        if own_lat is not None and own_lon is not None and abs(lat - own_lat) < 0.00015 and abs(lon - own_lon) < 0.00015:
-            return
         def decode(raw_text):
             return raw_text.split(b"\0", 1)[0].decode("utf-8", errors="replace").strip()
 
         model_name = decode(model)
         title_name = decode(title)
-        self.traffic[object_id] = (now, {
+        if model_name.upper().startswith(("TT:", "TT.", "ATCCOM.")) or model_name.lower().endswith(".text"):
+            model_name = ""
+        target = {
             "id": object_id, "lat": lat, "lon": lon, "altitude": altitude,
             "heading": heading % 360, "speed": speed,
             "label": decode(identifier) or f"Aircraft {object_id}",
-            "type": model_name if model_name and not model_name.startswith(("TT:", "TT.")) else title_name,
-        })
+            "type": model_name or title_name,
+        }
+        if self.is_own_aircraft(target):
+            self.traffic.pop(object_id, None)
+        else:
+            self.traffic[object_id] = (now, target)
+
+    def read_facilities(self, raw):
+        if len(raw) < 28:
+            return
+        request, count, index, total = struct.unpack_from("<4I", raw, 12)
+        if request not in FACILITY_TYPES or not total or index >= total:
+            return
+        _, kind = FACILITY_TYPES[request]
+        entries = []
+        if count:
+            packed = {"Airport": 33, "NDB": 41, "VOR": 77}
+            aligned = {"Airport": 40, "NDB": 48, "VOR": 88}
+            # Some builds include the trailing C++ array placeholder in dwSize.
+            stride = next((n for n in (packed[kind], aligned[kind])
+                           if len(raw) - 28 in (count * n, (count + 1) * n)), None)
+            if stride is None:
+                return
+            offset = 9 if stride == packed[kind] else 16
+            for start in range(28, 28 + count * stride, stride):
+                ident = raw[start:start+6].split(b"\0", 1)[0].decode("ascii", errors="ignore").strip()
+                lat, lon, alt = struct.unpack_from("<3d", raw, start+offset)
+                if not ident or not all(map(math.isfinite, (lat, lon, alt))) or abs(lat)>90 or abs(lon)>180:
+                    continue
+                entry = {"id":ident, "kind":kind, "lat":lat, "lon":lon, "altitude":round(alt*3.28084)}
+                if kind != "Airport":
+                    frequency = struct.unpack_from("<I", raw, start+offset+28)[0]
+                    if kind == "VOR":
+                        flags = struct.unpack_from("<I", raw, start+offset+32)[0]
+                        if not flags & 1 or flags & 2:
+                            continue
+                    if (100000 <= frequency <= 2000000 if kind == "NDB" else 108000000 <= frequency <= 118000000):
+                        entry["frequency"] = frequency
+                entries.append(entry)
+        batch = self.facility_batches.setdefault(request, {})
+        batch[index] = entries
+        if len(batch) == total:
+            self.facilities[request] = [entry for part in batch.values() for entry in part]
+            self.facility_batches.pop(request)
+
+    def nearby_facilities(self):
+        if 0 not in self.values or 1 not in self.values:
+            return []
+        lat, lon = self.values[0], self.values[1]
+        rad = math.pi / 180
+        result = []
+        for entries in self.facilities.values():
+            nearby = []
+            for item in entries:
+                if abs(item["lat"] - lat) > 1.1:
+                    continue
+                chord = (math.sin((item["lat"]-lat)*rad/2)**2 +
+                         math.cos(lat*rad)*math.cos(item["lat"]*rad)*math.sin((item["lon"]-lon)*rad/2)**2)
+                distance = 6880.13 * math.asin(math.sqrt(min(1, max(0, chord))))
+                if distance <= 60:
+                    nearby.append({**item, "range": round(distance, 1)})
+            result.extend(sorted(nearby, key=lambda item: item["range"])[:60])
+        return result
 
     def disconnect(self):
         if self.handle:
@@ -161,6 +270,12 @@ class SimConnect:
         self.handle = c.c_void_p()
         self.values.clear()
         self.traffic.clear()
+        self.own_object_id = 0
+        self.own_registration = ""
+        self.waypoint_name = ""
+        self.facilities.clear()
+        self.facility_batches.clear()
+        self.next_facilities = 0
         self.next_traffic = 0
         self.last_data = 0
 
@@ -168,7 +283,12 @@ class SimConnect:
         now = time.monotonic()
         if self.traffic_enabled and self.last_data and now - self.last_data < 5 and now >= self.next_traffic:
             self.RequestDataOnSimObjectType(self.handle, TRAFFIC_REQUEST, TRAFFIC_REQUEST, 37040, 2)
-            self.next_traffic = now + 3
+            self.next_traffic = now + 7
+        if self.navigation_enabled and self.last_data and now - self.last_data < 5 and now >= self.next_facilities:
+            self.facility_batches.clear()
+            for request, (kind, _) in FACILITY_TYPES.items():
+                self.request_facilities(self.handle, kind, request)
+            self.next_facilities = now + 90
         pointer, length = c.c_void_p(), c.c_uint32()
         for _ in range(128):
             if self.GetNextDispatch(self.handle, c.byref(pointer), c.byref(length)) < 0:
@@ -183,6 +303,23 @@ class SimConnect:
             if kind == 9 and self.traffic_enabled:
                 self.read_traffic(raw, now)
                 continue
+            if self.traffic_enabled and kind == 8 and len(raw) >= 20:
+                request, object_id = struct.unpack_from("<II", raw, 12)
+                if request == FIRST_REQUEST or request == OWN_ID_REQUEST:
+                    if object_id:
+                        self.own_object_id = object_id
+                    if request == OWN_ID_REQUEST:
+                        if len(raw) >= 72:
+                            self.own_registration = raw[40:72].split(b"\0", 1)[0].decode("ascii", errors="ignore").strip()
+                        continue
+            if self.navigation_enabled and len(raw) >= 16:
+                request = struct.unpack_from("<I", raw, 12)[0]
+                if kind == 8 and request == WAYPOINT_REQUEST and len(raw) >= 72:
+                    self.waypoint_name = raw[40:72].split(b"\0", 1)[0].decode("utf-8", errors="replace").strip()
+                    continue
+                if request in FACILITY_TYPES and kind != 1:
+                    self.read_facilities(raw)
+                    continue
             item = packet_values(raw, len(self.fields))
             if item:
                 index, value = item

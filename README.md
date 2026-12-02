@@ -8,6 +8,7 @@ A read-only companion for Microsoft Flight Simulator 2020 on Windows. Use the de
 - Airspeed, vertical speed, gear and flap handle positions, autopilot, fuel, battery, main bus voltage, and engine 1 readings.
 - Web moving map with zoom, aircraft follow, and nearby simulator traffic within 20 nautical miles. Select a traffic marker or a row in the traffic list for aircraft type, position, altitude, relative altitude, ground speed, true heading, range, bearing, an estimated climb or descent rate, and a recent trail.
 - Search nearby aircraft by callsign or type, sort the traffic list, and center the map on a selected contact. Choose Dark radar, Street, or High contrast. The browser remembers your theme.
+- Web GPS guidance shows the active waypoint, direct line, distance, ETE, desired track, and cross-track error when available. Local simulated weather and toggleable airport, VOR, and NDB markers use SimConnect data.
 - Web gauges for indicated airspeed, altitude, heading, and vertical speed. The web radios panel shows COM1, COM2, NAV1, and NAV2 active and standby frequencies plus the transponder squawk.
 
 Aircraft and add-ons vary in the data they expose. A dash indicates an unavailable reading. Nearby contacts come from the simulator. The own-aircraft marker highlights when SimConnect reports the pilot transmitting. The built-in ATC voice, message transcript, and speaker identity remain in MSFS.
@@ -49,6 +50,8 @@ tailscale serve --bg --https=8765 http://127.0.0.1:8765
 Serve keeps the route available to authorized devices on your tailnet. Restart the dashboard server after reboot. To remove the route, run `tailscale serve --https=8765 off`. Browsers fetch map tiles from OpenStreetMap for the area shown, so the tile service receives requests for that region.
 
 ## Troubleshooting
+
+- If the browser competes with the sim for resources, use **Pause map redraw** to freeze the map while gauges and aircraft readings continue to update. Hidden dashboard tabs suspend polling. The map draws up to 32 visible traffic icons, and the list shows the first 40 sorted matches. Search still covers every reported contact.
 
 - **Waiting for Flight Simulator** means SimConnect hasn't connected yet. Start the sim and load a flight on the same PC as the app.
 - **SimConnect unavailable** means the DLL or one of its dependencies could not load. Check the DLL path and use 64-bit Python. Run `python '.\Flight Companion.pyw' --probe` for a connection check.

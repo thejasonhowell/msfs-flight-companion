@@ -10,8 +10,9 @@ import time
 ROOT = Path(__file__).resolve().parent
 desktop = runpy.run_path(str(ROOT / "Flight Companion.pyw"))
 PAGE = (ROOT / "Flight Dashboard.html").read_bytes()
-FIELDS = desktop["FIELDS"] + desktop["RADIOS"]
+FIELDS = desktop["FIELDS"] + desktop["RADIOS"] + desktop["NAV_WEATHER"]
 snapshot = b"{}"
+last_view = 0.0
 
 def elapsed_tx(now, started):
     return (now - started) % 8 < 3
@@ -22,7 +23,7 @@ def collect(stop, demo):
     error = False
     if not demo:
         try:
-            client = desktop["SimConnect"](desktop["RADIOS"], traffic=True)
+            client = desktop["SimConnect"](desktop["RADIOS"] + desktop["NAV_WEATHER"], traffic=True, navigation=True)
         except (OSError, AttributeError):
             error = True
     track = deque(maxlen=600)
@@ -32,14 +33,26 @@ def collect(stop, demo):
         while not stop.is_set():
             now = time.monotonic()
             values = {}
-            traffic = []
+            traffic, facilities, waypoint = [], [], ""
             status = "SimConnect unavailable" if error else "Waiting for Flight Simulator"
             if demo:
                 status = "Demo telemetry"
                 values = desktop["demo_values"](now - started)
+                values.update(enumerate((1,40.82,-89.51,11.8,375,51,-0.12,250,14,18,1014,19312,2),28))
+                waypoint = "DEMO1"
+                facilities = [
+                    {"id":"KPIA","kind":"Airport","lat":40.664,"lon":-89.693,"altitude":661,"range":2.5},
+                    {"id":"PIA","kind":"VOR","lat":40.68,"lon":-89.79,"altitude":679,"range":6.0,"frequency":115200000},
+                    {"id":"DEMO","kind":"NDB","lat":40.77,"lon":-89.73,"altitude":680,"range":8.0,"frequency":350000},
+                ]
                 values.update(enumerate((119.15, 121.7, 122.8, 124.85, 110.3, 113.6, 109.5, 114.7, 0x1200, int(elapsed_tx(now, started))), 18))
                 traffic = [{"id": 1, "lat": 40.70, "lon": -89.60, "altitude": 4200,
                             "heading": 95, "speed": 140, "label": "DEMO01", "type": "C172"}]
+            elif client and now - last_view > 15:
+                if client.handle:
+                    client.disconnect()
+                track.clear()
+                status = "Waiting for a dashboard viewer"
             elif client:
                 if not client.handle and now >= retry:
                     client.connect()
@@ -50,6 +63,8 @@ def collect(stop, demo):
                     if client.last_data and now - client.last_data < 5:
                         status, values = "Live telemetry", client.values
                         traffic = client.nearby(now)
+                        facilities = client.nearby_facilities()
+                        waypoint = client.waypoint_name
                 else:
                     track.clear()
             if 0 in values and 1 in values:
@@ -57,7 +72,7 @@ def collect(stop, demo):
                 if not track or track[-1] != point:
                     track.append(point)
             snapshot = json.dumps({"status": status, "values": values, "track": list(track),
-                                   "fields": FIELDS, "traffic": traffic}, allow_nan=False).encode()
+                                   "fields": FIELDS, "traffic": traffic, "facilities": facilities, "waypoint": waypoint}, allow_nan=False).encode()
             stop.wait(1)
     finally:
         if client:
@@ -65,10 +80,15 @@ def collect(stop, demo):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        global last_view
         path = self.path.split("?", 1)[0]
         if path == "/":
             body, mime = PAGE, "text/html; charset=utf-8"
         elif path == "/api/telemetry":
+            if self.path != "/api/telemetry?ui=2":
+                self.send_error(409, "Reload the dashboard to resume telemetry")
+                return
+            last_view = time.monotonic()
             body, mime = snapshot, "application/json"
         else:
             self.send_error(404)
