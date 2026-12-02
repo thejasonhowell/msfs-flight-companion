@@ -103,6 +103,16 @@ body{max-width:1500px}
   .deck-grid[data-view="deck"] #map{height:clamp(280px,35vw,375px)}
   .deck-grid[data-view="deck"] #pfd-canvas{height:clamp(280px,35vw,375px)}
 }
+#airport-brief{margin-top:.75rem}
+.brief-head{display:flex;justify-content:space-between;align-items:center;gap:.6rem}
+.brief-head h2{font-size:1.2rem}
+.brief-columns{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:.75rem}
+.brief-table-wrap{overflow:auto}
+.brief-table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:.9rem;font-variant-numeric:tabular-nums}
+.brief-table th,.brief-table td{padding:.4rem .45rem;border-bottom:1px solid #294455}
+.brief-table th{color:#a9bfce;font-weight:600}
+#brief-wind,#brief-status{color:#aec3d1;margin:.45rem 0}
+@media(max-width:750px){.brief-columns{grid-template-columns:1fr}}
 </style>
 <header><h1>Flight Companion</h1><p id="status" role="status">Connecting…</p></header>
 <nav class="view-switch" aria-label="Dashboard view">
@@ -145,8 +155,21 @@ body{max-width:1500px}
   <div class="card"><h2>Weather at aircraft</h2><div><span id="wind-arrow" class="wind-arrow" aria-hidden="true">↑</span> <span id="wind-summary">Waiting for weather data</span></div><small id="weather-summary"></small></div>
   <div class="card"><h2>Airport information</h2>
     <div class="airport-tools"><label>Nearby airport<select id="airport-picker" disabled><option value="">Select an airport</option></select></label>
-    <button id="center-airport" type="button" disabled>Center map</button></div>
+    <button id="center-airport" type="button" disabled>Center map</button><button id="open-brief" type="button" disabled>Airport brief</button></div>
     <small id="airport-summary">Waiting for nearby airports</small>
+  </div>
+</section>
+<section id="airport-brief" class="card" aria-label="Airport brief" hidden>
+  <div class="brief-head"><h2 id="brief-title">Airport brief</h2><button id="close-brief" type="button">Close brief</button></div>
+  <p id="brief-status" role="status"></p>
+  <p id="brief-wind" hidden></p>
+  <div id="brief-tables" class="brief-columns" hidden>
+    <div class="brief-table-wrap"><h3>Runways</h3><table class="brief-table">
+      <thead><tr><th scope="col">End</th><th scope="col">True course</th><th scope="col">Length × width</th><th scope="col">Surface</th><th scope="col">Wind component</th></tr></thead>
+      <tbody id="brief-runways"></tbody></table></div>
+    <div class="brief-table-wrap"><h3>Frequencies</h3><table class="brief-table">
+      <thead><tr><th scope="col">Service</th><th scope="col">Frequency</th><th scope="col">Name</th></tr></thead>
+      <tbody id="brief-frequencies"></tbody></table></div>
   </div>
 </section>
 <section id="traffic-board" class="card traffic-board" aria-label="Nearby aircraft telemetry">
@@ -178,6 +201,92 @@ let facilityLayer, navLine, courseLine, waypointMarker;
 const airportPicker = document.querySelector('#airport-picker');
 const airportSummary = document.querySelector('#airport-summary');
 const centerAirport = document.querySelector('#center-airport');
+const briefButton = document.querySelector('#open-brief');
+const briefPanel = document.querySelector('#airport-brief');
+const briefHeading = document.querySelector('#brief-title');
+const briefStatus = document.querySelector('#brief-status');
+const briefTables = document.querySelector('#brief-tables');
+const briefRunways = document.querySelector('#brief-runways');
+const briefFrequencies = document.querySelector('#brief-frequencies');
+const briefWind = document.querySelector('#brief-wind');
+let briefGeneration = 0, briefAirport = "", briefData = null, windRows = [];
+const radioTypes = ['Other','ATIS','MULTICOM','UNICOM','CTAF','Ground','Tower','Clearance','Approach','Departure','Center','FSS','AWOS','ASOS','Clearance pre-taxi','GCO'];
+const runwaySurfaces = {0:'Concrete',1:'Grass',2:'Water',3:'Grass',4:'Asphalt',5:'Grass',6:'Grass',7:'Turf',8:'Snow',9:'Ice',12:'Dirt',14:'Gravel',17:'Bituminous',18:'Brick',20:'Planks',21:'Sand',23:'Tarmac',26:'Water',27:'Water',28:'Water',29:'Water',30:'Water'};
+const compassRunways = ['N','NE','E','SE','S','SW','W','NW'];
+function runwayEnd(number, side) {
+  const name = number >= 1 && number <= 36 ? String(number).padStart(2,'0') : compassRunways[number-37];
+  return name ? name + (['','L','R','C','W','A','B'][side] || '') : '';
+}
+function briefRow(body, entries) {
+  const row = body.insertRow();
+  return entries.map(text => {const cell=row.insertCell(); cell.textContent=text; return cell;});
+}
+function updateBriefWind() {
+  if (briefPanel.hidden || !briefData) return;
+  const from = read('AMBIENT WIND DIRECTION'), speed = read('AMBIENT WIND VELOCITY');
+  briefWind.hidden=false;
+  setText(briefWind, from == null || speed == null ? 'Simulated wind at aircraft is unavailable.' :
+    'Estimated components from simulated wind at your aircraft: '+String(Math.round(from)%360).padStart(3,'0')+'° true at '+formatNumber(speed)+' kt.');
+  for (const [cell,course] of windRows) {
+    if (from == null || speed == null) {setText(cell,'—'); continue;}
+    const error=(from-course)*Math.PI/180;
+    const along=Math.round(speed*Math.cos(error)), across=Math.round(speed*Math.sin(error));
+    setText(cell, (along<0?'Tailwind ':'Headwind ')+Math.abs(along)+' kt · Crosswind '+Math.abs(across)+' kt'+(across>0?' from right':across<0?' from left':''));
+  }
+}
+function showBrief(data) {
+  briefData=data;
+  briefHeading.textContent=data.airport + (data.name ? ' · '+data.name : '') + ' · Airport brief';
+  briefStatus.textContent='Simulator airport data';
+  briefRunways.replaceChildren(); briefFrequencies.replaceChildren(); windRows=[];
+  for (const runway of data.runways) {
+    for (const [end,course] of [[runwayEnd(runway.first,runway.firstSide),runway.heading],
+      [runwayEnd(runway.second,runway.secondSide),(runway.heading+180)%360]]) {
+      if (!end) continue;
+      const cells=briefRow(briefRunways,[end,String(Math.round(course)%360).padStart(3,'0')+'°',
+        formatNumber(runway.length)+' × '+formatNumber(runway.width)+' ft',runwaySurfaces[runway.surface]||'—','—']);
+      windRows.push([cells[4],course]);
+    }
+  }
+  if (!briefRunways.rows.length) briefRow(briefRunways,['No runways reported']);
+  const sorted=[...data.frequencies].sort((a,b)=>a.type-b.type || a.hz-b.hz);
+  for (const frequency of sorted) briefRow(briefFrequencies,[radioTypes[frequency.type]||'Other',
+    (frequency.hz/1e6).toFixed(3)+' MHz',frequency.name||'—']);
+  if (!briefFrequencies.rows.length) briefRow(briefFrequencies,['No frequencies reported']);
+  briefTables.hidden=false;
+  updateBriefWind();
+}
+function closeBrief() {
+  briefGeneration++;
+  briefAirport="";
+  briefData=null;
+  briefPanel.hidden=true;
+}
+document.querySelector('#close-brief').addEventListener('click',closeBrief);
+briefButton.addEventListener('click', async () => {
+  const airport=airports.get(airportKey);
+  if (!airport) return;
+  const generation=++briefGeneration;
+  briefAirport=airportKey; briefData=null;
+  briefPanel.hidden=false; briefTables.hidden=true; briefWind.hidden=true;
+  briefHeading.textContent=airport.id+' · Airport brief';
+  briefStatus.textContent='Requesting airport data from the simulator…';
+  briefPanel.scrollIntoView({block:'nearest'});
+  for (let attempt=0; attempt<18 && generation===briefGeneration; attempt++) {
+    try {
+      const response=await fetch('./api/airport?icao='+encodeURIComponent(airport.id),
+        {cache:'no-store',signal:AbortSignal.timeout(2500)});
+      if (generation!==briefGeneration) return;
+      if (!response.ok) break;
+      const data=await response.json();
+      if (generation!==briefGeneration) return;
+      if (data.status==='ready') {showBrief(data); return;}
+      if (data.status!=='loading') break;
+    } catch {break;}
+    await new Promise(resolve=>setTimeout(resolve,800));
+  }
+  if (generation===briefGeneration) briefStatus.textContent='The simulator did not return this airport brief. Check that a flight is loaded and try again.';
+});
 const fitRoute = document.querySelector('#fit-route');
 const legLegend = document.querySelector('#leg-legend');
 const directLegend = document.querySelector('#direct-legend');
@@ -216,6 +325,9 @@ function updateAirports() {
   airportPicker.disabled=!airports.size;
   const airport=airports.get(airportKey);
   centerAirport.disabled=!airport;
+  briefButton.disabled=!airport;
+  if (briefAirport && briefAirport!==airportKey) closeBrief();
+  updateBriefWind();
   if (!airport || !position) {
     setText(airportSummary,airports.size?'Choose an airport here or select its map symbol.':'Waiting for nearby airports');
     return;
@@ -827,7 +939,7 @@ async function update() {
   inFlight = true;
   clearTimeout(refreshTimer);
   try {
-    const response = await fetch('./api/telemetry?ui=4', {cache:'no-store', signal:AbortSignal.timeout(3000)});
+    const response = await fetch('./api/telemetry?ui=5', {cache:'no-store', signal:AbortSignal.timeout(3000)});
     if (!response.ok) throw Error(response.status);
     const data = await response.json();
     if (document.hidden || !data.fields) return;

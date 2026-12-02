@@ -2,6 +2,9 @@ import argparse
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from collections import OrderedDict
+import re
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 import runpy
 import threading
@@ -14,6 +17,54 @@ WEB_FIELDS = desktop["RADIOS"] + desktop["NAV_WEATHER"] + desktop["PFD_FIELDS"] 
 FIELDS = desktop["FIELDS"] + WEB_FIELDS
 snapshot = b"{}"
 last_view = 0.0
+brief_lock = threading.Lock()
+brief_cache = OrderedDict()
+brief_pending = None
+demo_mode = False
+
+def demo_brief(ident):
+    return {"airport":ident,"name":"Demo airport","runways":[
+        {"heading":45,"length":8000,"width":150,"surface":1,"first":4,"firstSide":0,"second":22,"secondSide":0}],
+        "frequencies":[{"type":6,"hz":119100000,"name":"Tower"}]}
+
+def service_airport_brief(client, now):
+    global brief_pending
+    with brief_lock:
+        if brief_pending is None:
+            return
+        ident, started = brief_pending
+        started_request = client.airport_request if client else None
+        if started_request and started_request["finished"]:
+            result = {key:started_request[key] for key in ("airport","name","runways","frequencies")}
+            result["status"] = "ready" if started_request.get("reported") else "unavailable"
+            brief_cache[ident] = (now, result)
+            client.airport_request = None
+            brief_pending = None
+        elif now - started > 10 or client is None:
+            brief_cache[ident] = (now, {"status":"unavailable","airport":ident})
+            if client:
+                client.airport_request = None
+            brief_pending = None
+        elif client.handle and started_request is None:
+            if not client.begin_airport_brief(ident):
+                brief_cache[ident] = (now, {"status":"unavailable","airport":ident})
+                brief_pending = None
+        if len(brief_cache) > 24:
+            brief_cache.popitem(last=False)
+
+def airport_response(ident):
+    global brief_pending
+    if not re.fullmatch(r"[A-Z0-9]{2,6}", ident):
+        return 400, {"status":"invalid"}
+    if demo_mode:
+        return 200, {"status":"ready", **demo_brief(ident)}
+    with brief_lock:
+        hit = brief_cache.get(ident)
+        if hit and time.monotonic() - hit[0] < (1800 if hit[1]["status"] == "ready" else 15):
+            return 200, hit[1]
+        if brief_pending is None:
+            brief_pending = (ident, time.monotonic())
+        return 202, {"status":"loading","airport":ident}
 
 def elapsed_tx(now, started):
     return (now - started) % 8 < 3
@@ -75,6 +126,8 @@ def collect(stop, demo):
                 point = (values[0], values[1])
                 if not track or track[-1] != point:
                     track.append(point)
+            if not demo:
+                service_airport_brief(client, now)
             snapshot = json.dumps({"status": status, "values": values, "track": list(track),
                                    "fields": FIELDS, "traffic": traffic, "facilities": facilities, "waypoint": waypoint, "previousWaypoint": previous_waypoint}, allow_nan=False).encode()
             stop.wait(1)
@@ -86,18 +139,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         global last_view
         path = self.path.split("?", 1)[0]
+        status_code = 200
         if path == "/":
             body, mime = PAGE, "text/html; charset=utf-8"
         elif path == "/api/telemetry":
-            if self.path != "/api/telemetry?ui=4":
+            if self.path != "/api/telemetry?ui=5":
                 self.send_error(409, "Reload the dashboard to resume telemetry")
                 return
             last_view = time.monotonic()
             body, mime = snapshot, "application/json"
+        elif path == "/api/airport":
+            last_view = time.monotonic()
+            ident = parse_qs(urlsplit(self.path).query).get("icao", [""])[0].upper()
+            status_code, data = airport_response(ident)
+            body, mime = json.dumps(data).encode(), "application/json"
         else:
             self.send_error(404)
             return
-        self.send_response(200)
+        self.send_response(status_code)
         self.send_header("Content-Type", mime)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -113,6 +172,7 @@ if __name__ == "__main__":
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    demo_mode = args.demo
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         stop = threading.Event()
         worker = threading.Thread(target=collect, args=(stop, args.demo), daemon=True)

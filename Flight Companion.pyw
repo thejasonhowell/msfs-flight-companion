@@ -98,6 +98,16 @@ FIRST_REQUEST = 100
 WAYPOINT_REQUEST = 201
 OWN_ID_REQUEST = 202
 PREVIOUS_WAYPOINT_REQUEST = 203
+AIRPORT_DEFINITION = 220
+AIRPORT_FIELDS = (
+    "OPEN AIRPORT", "NAME", "N_RUNWAYS", "N_FREQUENCIES",
+    "OPEN RUNWAY", "HEADING", "LENGTH", "WIDTH", "SURFACE",
+    "PRIMARY_NUMBER", "PRIMARY_DESIGNATOR", "SECONDARY_NUMBER", "SECONDARY_DESIGNATOR",
+    "CLOSE RUNWAY", "OPEN FREQUENCY", "TYPE", "FREQUENCY", "NAME",
+    "CLOSE FREQUENCY", "CLOSE AIRPORT",
+)
+RUNWAY_DETAIL = struct.Struct("<3f5i")
+RADIO_DETAIL = struct.Struct("<ii64s")
 FACILITY_TYPES = {210: (0, "Airport"), 212: (2, "NDB"), 213: (3, "VOR")}
 TRAFFIC_REQUEST = 200
 TRAFFIC_PACKET = struct.Struct("<5d32s32s128s")
@@ -120,6 +130,9 @@ class SimConnect:
         self.own_object_id = 0
         self.own_registration = ''
         self.navigation_enabled = navigation
+        self.airport_request = None
+        self.airport_defined = False
+        self.airport_serial = 1000
         self.waypoint_name = ""
         self.previous_waypoint_name = ""
         self.facilities = {}
@@ -140,6 +153,8 @@ class SimConnect:
             "AddToDataDefinition": [H, U, c.c_char_p, c.c_char_p, U, c.c_float, U],
             "RequestDataOnSimObject": [H, U, U, U, U, U, U, U, U],
             "RequestDataOnSimObjectType": [H, U, U, U, U],
+            "AddToFacilityDefinition": [H, U, c.c_char_p],
+            "RequestFacilityData": [H, U, U, c.c_char_p, c.c_char_p],
             "GetNextDispatch": [H, c.POINTER(H), c.POINTER(U)],
         }
         request_facilities = getattr(dll, "SimConnect_RequestFacilitiesList_EX1", None)
@@ -286,6 +301,56 @@ class SimConnect:
             result.extend(sorted(nearby, key=lambda item: item["range"])[:60])
         return result
 
+    def begin_airport_brief(self, ident):
+        if not self.handle or self.airport_request is not None:
+            return False
+        if not self.airport_defined:
+            for field in AIRPORT_FIELDS:
+                if self.AddToFacilityDefinition(self.handle, AIRPORT_DEFINITION, field.encode()) < 0:
+                    return False
+            self.airport_defined = True
+        self.airport_serial += 1
+        if self.RequestFacilityData(self.handle, AIRPORT_DEFINITION, self.airport_serial, ident.encode("ascii"), b"") < 0:
+            return False
+        self.airport_request = {"id": self.airport_serial, "airport": ident, "name": "",
+                                "runways": [], "frequencies": [], "finished": False}
+        return True
+
+    def read_airport_brief(self, raw, kind):
+        brief = self.airport_request
+        if brief is None or kind not in (28, 29) or len(raw) < 16 or struct.unpack_from("<I", raw, 12)[0] != brief["id"]:
+            return False
+        if kind == 29:
+            brief["finished"] = True
+            return True
+        if len(raw) < 40:
+            return True
+        facility_type = struct.unpack_from("<I", raw, 24)[0]
+        sizes = {0: 40, 1: RUNWAY_DETAIL.size, 3: RADIO_DETAIL.size}
+        expected = sizes.get(facility_type)
+        if expected is None:
+            return True
+        # The list-item flag occupies a four-byte slot in the facility packet.
+        offset = 40
+        if len(raw) < offset + expected:
+            return True
+        def name(value):
+            return value.split(b"\0", 1)[0].decode("utf-8", errors="replace").strip()
+        if facility_type == 0:
+            brief["name"] = name(raw[offset:offset+32])
+            brief["reported"] = True
+        elif facility_type == 1:
+            heading, length, width, surface, first, first_side, second, second_side = RUNWAY_DETAIL.unpack_from(raw, offset)
+            if all(map(math.isfinite, (heading, length, width))) and length > 0:
+                brief["runways"].append({"heading": heading % 360, "length": round(length*3.28084),
+                    "width": round(width*3.28084), "surface": surface, "first": first,
+                    "firstSide": first_side, "second": second, "secondSide": second_side})
+        elif facility_type == 3:
+            category, hz, label = RADIO_DETAIL.unpack_from(raw, offset)
+            if 100000000 <= hz <= 200000000:
+                brief["frequencies"].append({"type": category, "hz": hz, "name": name(label)})
+        return True
+
     def disconnect(self):
         if self.handle:
             self.Close(self.handle)
@@ -296,6 +361,8 @@ class SimConnect:
         self.own_registration = ""
         self.waypoint_name = ""
         self.previous_waypoint_name = ""
+        self.airport_request = None
+        self.airport_defined = False
         self.facilities.clear()
         self.facility_batches.clear()
         self.next_facilities = 0
@@ -323,6 +390,8 @@ class SimConnect:
             if kind == 3:
                 self.disconnect()
                 break
+            if self.navigation_enabled and self.read_airport_brief(raw, kind):
+                continue
             if kind == 9 and self.traffic_enabled:
                 self.read_traffic(raw, now)
                 continue
